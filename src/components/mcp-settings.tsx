@@ -1,22 +1,32 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {channelKey,decryptMessage,encryptMessage} from '../lib/mcp-channel.mjs';
 import {definitions,listTools,runTool} from '../lib/mcp-tools';
 import type {ClientVault} from '../lib/vault-client';
 import ChatGptMcp from './chatgpt-mcp';
 
-export default function McpSettings({vault}:{vault:ClientVault}){
+export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDisconnect:()=>void}){
   const [grants,setGrants]=useState<string[]>([]);
   const [busy,setBusy]=useState(true);
   const [secret,setSecret]=useState('');
   const [connected,setConnected]=useState(false);
+  const [chatGpt,setChatGpt]=useState(false);
+  const [remoteActive,setRemoteActive]=useState<"connecting"|"awaiting"|"active">("connecting");
+  const [localActive,setLocalActive]=useState(false);
+  const dialog=useRef<HTMLDialogElement>(null);
+  const locked=connected||chatGpt;
+  const active=chatGpt?remoteActive==="active":localActive;
+  const stopChatGpt=useCallback(()=>{setChatGpt(false);setRemoteActive("connecting");},[]);
+  useEffect(()=>{
+    const modal=dialog.current;
+    if(locked&&!modal?.open)modal?.showModal();
+    if(!locked&&modal?.open){modal.close();onDisconnect();}
+  },[locked,onDisconnect]);
   const [status,setStatus]=useState('');
   useEffect(()=>{
     vault.read(w=>w.mcpPermissions??[]).then(setGrants).catch(()=>setStatus('Could not load permissions')).finally(()=>setBusy(false));
   },[vault]);
   async function toggle(name:string,enabled:boolean){
-    const previous=grants;
-    setGrants(enabled?[...grants,name]:grants.filter(x=>x!==name));
     setBusy(true);
     try{
       const updated=await vault.update(w=>{
@@ -26,7 +36,14 @@ export default function McpSettings({vault}:{vault:ClientVault}){
         return next;
       });
       setGrants(updated);
-    }catch{setGrants(previous);setStatus('Could not save permissions');}finally{setBusy(false);}
+      if(!updated.length){
+        stopChatGpt();
+        setConnected(false);
+        setLocalActive(false);
+        setSecret('');
+        setStatus('Disconnected because all tool permissions were removed.');
+      }
+    }catch{setStatus('Could not save permissions');}finally{setBusy(false);}
   }
   useEffect(()=>{
     if(!connected)return;
@@ -43,6 +60,7 @@ export default function McpSettings({vault}:{vault:ClientVault}){
         const proof=await encryptMessage(key,'poll:'+nonce,nonce);
         const job=await decryptMessage(key,'job:'+nonce,await post('poll',{nonce,proof}));
         controller.signal.throwIfAborted();
+        setLocalActive(true);
         if(job){
           let answer;
           if(job.method==='tools/list')answer={result:{tools:await vault.read(listTools)}};
@@ -62,15 +80,36 @@ export default function McpSettings({vault}:{vault:ClientVault}){
         }else await new Promise(resolve=>setTimeout(resolve,750));
       }
     }
-    poll().catch(()=>{if(!controller.signal.aborted){setStatus('Disconnected. Check the local server, pairing key, and browser local-network permission.');setConnected(false);}});
+    poll().catch(()=>{if(!controller.signal.aborted){setStatus('Disconnected. Check the local server, pairing key, and browser local-network permission.');setConnected(false);setLocalActive(false);setSecret('');}});
     return ()=>controller.abort();
   },[vault,connected,secret]);
+  const permissions=definitions.map(d=><label key={d.name}><input type="checkbox" disabled={busy} checked={grants.includes(d.name)} onChange={e=>void toggle(d.name,e.target.checked)}/> {d.description}</label>);
+  function disconnect(){
+    stopChatGpt();
+    setConnected(false);
+    setLocalActive(false);
+    setSecret('');
+    setStatus('Disconnected.');
+  }
   return <section className="panel"><h2>AI assistant access (MCP)</h2>
     <p>Choose what a connected assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools.</p>
-    {definitions.map(d=><label key={d.name}><input type="checkbox" disabled={busy} checked={grants.includes(d.name)} onChange={e=>void toggle(d.name,e.target.checked)}/> {d.description}</label>)}
-    <ChatGptMcp vault={vault} scopes={grants}/>
-    <h3>Local desktop assistant</h3><p><a href="https://github.com/SergejSKoreshkov/korss-ledger/blob/main/docs/mcp.md" target="_blank" rel="noreferrer">Set up the local MCP server</a> in your assistant, enter its pairing key below, and keep Settings open during the session. Manage saved rules under Spending categories and rules.</p>
-    <label>Assistant pairing key<input type="password" autoComplete="off" value={secret} disabled={connected} onChange={e=>setSecret(e.target.value.trim())}/></label>
-    <button disabled={!connected&&(busy||!grants.length||!(/^[0-9a-f]{64}$/.test(secret)))} onClick={()=>{if(connected)setSecret('');setStatus(connected?'Disconnected':'Waiting for tool calls');setConnected(!connected);}}>{connected?'Disconnect assistant':'Connect assistant'}</button>
-    <p role="status">{status}</p></section>;
+    {!locked&&permissions}
+    <ChatGptMcp vault={vault} scopes={grants} enabled={chatGpt} onEnd={stopChatGpt} onActive={setRemoteActive}/>
+    <button disabled={locked||busy||!grants.length} onClick={()=>setChatGpt(true)}>Enable ChatGPT connection</button>
+    <h3>Local desktop assistant</h3><p><a href="https://github.com/SergejSKoreshkov/korss-ledger/blob/main/docs/mcp.md" target="_blank" rel="noreferrer">Set up the local MCP server</a> in your assistant and enter its pairing key below.</p>
+    <label>Assistant pairing key<input type="password" autoComplete="off" value={secret} disabled={locked} onChange={e=>setSecret(e.target.value.trim())}/></label>
+    <button disabled={locked||busy||!grants.length||!(/^[0-9a-f]{64}$/.test(secret))} onClick={()=>{setStatus('');setConnected(true);}}>Connect assistant</button>
+    {!locked&&<p role="status">{status}</p>}
+    <dialog ref={dialog} className="panel mcp-lock" aria-labelledby="mcp-lock-title" onCancel={event=>event.preventDefault()}>
+      {locked&&<>
+        <h2 id="mcp-lock-title">MCP is working</h2>
+        <p role="status"><strong>{active?'Active':chatGpt&&remoteActive==='awaiting'?'Awaiting ChatGPT authorization':'Connecting…'}</strong> · {chatGpt?'ChatGPT':'Local desktop assistant'}</p>
+        <p>Keep this tab open. You can change tool access or disconnect to return to Ledger.</p>
+        {chatGpt&&<><p>Use this endpoint in ChatGPT and approve the connection if prompted.</p><code>{typeof window==='undefined'?'':window.location.origin}/mcp</code><p>Changing access requires authorizing again in ChatGPT.</p></>}
+        <fieldset><legend>Tool access</legend>{permissions}</fieldset>
+        {status&&<p role="status">{status}</p>}
+        <button type="button" onClick={disconnect}>{chatGpt?'Disconnect ChatGPT':'Disconnect assistant'}</button>
+      </>}
+    </dialog>
+  </section>;
 }

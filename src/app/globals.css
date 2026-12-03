@@ -67,3 +67,9 @@
   border-radius: 8px;
   padding: .65rem .8rem;
 }
+
+.mcp-lock { width: min(36rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; margin: auto; background: var(--paper); color: var(--ink); }
+.mcp-lock::backdrop { background: rgb(10 20 24 / 65%); }
+.mcp-lock fieldset { display: grid; gap: .5rem; margin-block: 1rem; }
+.mcp-lock fieldset label { display: flex; align-items: baseline; gap: .5rem; }
+.mcp-lock fieldset input { flex: 0 0 auto; width: auto; }

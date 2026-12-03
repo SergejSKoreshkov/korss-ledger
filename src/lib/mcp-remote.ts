@@ -99,9 +99,10 @@ async function bridge(req:NextRequest){
  }
  if(p.action!=='poll')return invalid();
  const job=await db.mcpJob.findFirst({where:{linkId:id,claimed:false,expires:{gt:new Date()}},orderBy:{expires:'asc'}});
- if(!job)return json(null);
+ const authorized=!!await db.mcpGrant.findFirst({where:{linkId:id,tokenHash:{not:null},expires:{gt:new Date()}},select:{id:true}});
+ if(!job)return json({authorized,job:null});
  const claimed=await db.mcpJob.updateMany({where:{id:job.id,claimed:false},data:{claimed:true}});
- return json(claimed.count?{id:job.id,envelope:JSON.parse(job.envelope)}:null);
+ return json({authorized,job:claimed.count?{id:job.id,envelope:JSON.parse(job.envelope)}:null});
 }
 export async function remote(req:NextRequest,op:string){
  try{
