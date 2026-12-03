@@ -134,6 +134,8 @@ test('excludes a uniquely matched bank-to-broker payment from spending',()=>{
   assert.equal(current.events.filter(item=>item.kind==='DEPOSIT').length,1);
   assert.equal(current.events.filter(item=>item.kind==='INTERNAL').length,1);
   assert.equal(current.expenses.total,'25.00');
+  const bank=current.events.find(e=>e.rawKind==='bank-swedbank')!.account;
+  assert.deepEqual(current.investmentFunding.sources,[{account:bank,count:1,total:'15.00'}]);
 });
 
 test('moves imported transactions to a manual tracked account after an explicit VID link',async()=>{
@@ -302,4 +304,17 @@ test('merchant rules use whole phrases and income rules cannot classify spending
  assert.equal(result.income.rows[0].category,'Salary');
  await api('category',{eventId:result.expenses.rows.find(row=>row.description.startsWith('Service Garage ·'))!.eventId,category:'Other'});
  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.description.startsWith('Service Garage ·'))?.category,'Other');
+});
+
+test('investment funding counts a manual transfer and its matching deposit once',async()=>{
+ const {workspace,api,add}=fixture();
+ add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-03-01,,CASH TOP-UP,,,30,EUR,1\n2026-03-02,,CASH TOP-UP,,,9,EUR,1\n');
+ const transfer=(date:string,amount:string)=>api('daily',{date,amount,description:'Investment contribution',kind:'INTERNAL',account:'Checking',destination:'main:revolut'});
+ await transfer('2026-03-01','30');
+ await transfer('2026-03-03','2');
+ const {investmentFunding,expenses}=state(workspace,2026);
+ assert.equal(investmentFunding.total,'41.00');
+ assert.equal(investmentFunding.unknownSource,1);
+ assert.equal(expenses.total,'0.00');
+ assert.deepEqual(investmentFunding.sources.find(x=>x.account==='Checking'),{account:'Checking',count:2,total:'32.00'});
 });
