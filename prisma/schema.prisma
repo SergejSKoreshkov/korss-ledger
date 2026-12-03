@@ -126,6 +126,7 @@ model VaultAccount {
   ciphertext Bytes?
   revision   Int            @default(0)
   sessions   VaultSession[]
+  mcpLink McpLink?
   uploads    VaultUploadPart[]
 }
 
@@ -158,4 +159,35 @@ model VaultUploadPart {
 
   @@id([publicKey, uploadId, part])
   @@index([expiresAt])
+}
+
+model McpLink {
+  id String @id
+  owner String @unique
+  encryptionKey String
+  scopes String[]
+  expires DateTime
+  heartbeat DateTime
+  account VaultAccount @relation(fields:[owner], references:[publicKey], onDelete:Cascade)
+  grants McpGrant[]
+  jobs McpJob[]
+}
+model McpGrant {
+  id String @id
+  linkId String
+  link McpLink @relation(fields:[linkId], references:[id], onDelete:Cascade)
+  challenge String
+  scopes String[]
+  tokenHash String? @unique
+  expires DateTime
+}
+model McpJob {
+  id String @id
+  linkId String
+  link McpLink @relation(fields:[linkId], references:[id], onDelete:Cascade)
+  envelope String
+  result String?
+  claimed Boolean @default(false)
+  expires DateTime
+  @@index([linkId,claimed,expires])
 }

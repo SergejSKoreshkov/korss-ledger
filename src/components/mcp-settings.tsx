@@ -3,6 +3,7 @@ import {useEffect,useState} from 'react';
 import {channelKey,decryptMessage,encryptMessage} from '../lib/mcp-channel.mjs';
 import {definitions,listTools,runTool} from '../lib/mcp-tools';
 import type {ClientVault} from '../lib/vault-client';
+import ChatGptMcp from './chatgpt-mcp';
 
 export default function McpSettings({vault}:{vault:ClientVault}){
   const [grants,setGrants]=useState<string[]>([]);
@@ -65,9 +66,10 @@ export default function McpSettings({vault}:{vault:ClientVault}){
     return ()=>controller.abort();
   },[vault,connected,secret]);
   return <section className="panel"><h2>AI assistant access (MCP)</h2>
-    <p>Choose what a paired local assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools.</p>
+    <p>Choose what a connected assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools.</p>
     {definitions.map(d=><label key={d.name}><input type="checkbox" disabled={busy} checked={grants.includes(d.name)} onChange={e=>void toggle(d.name,e.target.checked)}/> {d.description}</label>)}
-    <p><a href="https://github.com/SergejSKoreshkov/korss-ledger/blob/main/docs/mcp.md" target="_blank" rel="noreferrer">Set up the local MCP server</a> in your assistant, enter its pairing key below, and keep Settings open during the session. Manage saved rules under Spending categories and rules.</p>
+    <ChatGptMcp vault={vault} scopes={grants}/>
+    <h3>Local desktop assistant</h3><p><a href="https://github.com/SergejSKoreshkov/korss-ledger/blob/main/docs/mcp.md" target="_blank" rel="noreferrer">Set up the local MCP server</a> in your assistant, enter its pairing key below, and keep Settings open during the session. Manage saved rules under Spending categories and rules.</p>
     <label>Assistant pairing key<input type="password" autoComplete="off" value={secret} disabled={connected} onChange={e=>setSecret(e.target.value.trim())}/></label>
     <button disabled={!connected&&(busy||!grants.length||!(/^[0-9a-f]{64}$/.test(secret)))} onClick={()=>{if(connected)setSecret('');setStatus(connected?'Disconnected':'Waiting for tool calls');setConnected(!connected);}}>{connected?'Disconnect assistant':'Connect assistant'}</button>
     <p role="status">{status}</p></section>;

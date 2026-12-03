@@ -23,6 +23,7 @@ export async function connectVault(privateKey: string, intent: 'register' | 'log
 }
 
 function createClientVault(key: VaultKey, onLock: () => void) {
+  const accountId = key.publicKey;
   let snapshot: Snapshot | undefined;
   let unlocked: VaultKey | undefined = key;
   let pending: Promise<unknown> = Promise.resolve();
@@ -129,5 +130,5 @@ function createClientVault(key: VaultKey, onLock: () => void) {
     await post('logout');
   }
 
-  return {read, update, lock, signOut};
+  return {read, update, lock, signOut, accountId: () => accountId};
 }

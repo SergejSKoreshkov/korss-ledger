@@ -1,0 +1,4 @@
+import type {NextRequest} from 'next/server';
+import {remote} from '@/lib/mcp-remote';
+export const maxDuration=30;
+export const POST=(req:NextRequest)=>remote(req,'rpc');

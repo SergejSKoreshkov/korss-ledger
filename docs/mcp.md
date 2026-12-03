@@ -1,4 +1,15 @@
-# Connect a desktop assistant
+# Connect ChatGPT
+
+1. Unlock Korss Ledger and go to **Settings → AI assistant access (MCP)**. Select the tools to share, choose **Enable ChatGPT connection**, and leave Settings open.
+2. In a ChatGPT workspace with custom MCP plugin creation enabled, open **Plugins → + → Add custom MCP server**. Enter `https://korss-ledger.vercel.app/mcp`, select OAuth and automatic client metadata (CIMD) if prompted, and create the plugin. The stable ChatGPT public client uses PKCE; no client secret or desktop process is needed.
+3. Select the plugin in ChatGPT and ask, for example, “Summarize my Ledger review queue for 2026.” When prompted, authorize in the same browser where Ledger is unlocked. Only the requested tools enabled in Settings can be authorized.
+4. Click **Disconnect ChatGPT** to revoke the session. Leaving Settings stops the relay. Sessions expire after one hour. After restarting the session or changing permissions, reconnect in ChatGPT. A merchant rule requires a second confirmation in Ledger; respond there while the tool call is pending.
+
+The endpoint publishes public tool schemas for discovery. Personal results require a scoped bearer token. Browser-side operations recheck vault permissions. The hosted endpoint receives the selected tool input and result in memory to communicate with ChatGPT. The short-lived database queue contains encrypted messages. The vault and browser session keys stay with Ledger. No refresh token is issued.
+
+The production origin is configured by default. For another deployment set `MCP_PUBLIC_ORIGIN` to its canonical HTTPS origin, without a trailing slash. Local tests may use a loopback HTTP origin. Deploy Prisma migrations as part of the normal Vercel build.
+
+## Connect a local desktop assistant
 
 Korss Ledger provides a Node 24 stdio MCP server for desktop clients that can launch a local process. One process pairs with one unlocked Ledger tab on the same computer. Only keep one paired tab open at a time. Use a separate random pairing key for each assistant. Permissions apply to the paired vault; the current release supports one active assistant on the device.
 
@@ -30,7 +41,7 @@ Korss Ledger provides a Node 24 stdio MCP server for desktop clients that can la
 
 ## Protocol and trust decisions
 
-- The assistant launches the server over newline-delimited stdio JSON-RPC (protocol version 2025-11-25). Standard output carries only protocol messages. The browser channel is an implementation detail; port 43871 is not a public MCP endpoint. Cloud-only clients that require a remote HTTP endpoint need a different deployment design.
+- The assistant launches the server over newline-delimited stdio JSON-RPC (protocol version 2025-11-25). Standard output carries only protocol messages. The browser channel is an implementation detail; port 43871 is not a public MCP endpoint. ChatGPT uses the hosted endpoint described above.
 - Connecting is explicit. Permissions are kept in the encrypted vault, default to empty for existing and new users, filter tool discovery, and are checked again against the loaded vault for every invocation. Stale tool discovery grants no authority.
 - The browser contacts a fixed loopback address. The listener binds IPv4 loopback only and checks both Host and the exact browser Origin. Each request and response carrying work is authenticated and encrypted with AES-GCM under the pairing key and bound to its direction and request challenge. The bridge does not receive a vault key, session cookie or encrypted vault snapshot.
 - Treat merchant strings as untrusted statement data. The write tool accepts only a bounded literal alias and an existing category. Approval happens in Ledger and writes use the regular encrypted vault revision checks. No tool performs arbitrary queries, modifies tax records, submits filings, or makes payments.

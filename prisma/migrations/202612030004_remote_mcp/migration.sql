@@ -1,0 +1,4 @@
+CREATE TABLE "McpLink" ("id" TEXT PRIMARY KEY, "owner" TEXT NOT NULL UNIQUE REFERENCES "VaultAccount"("publicKey") ON DELETE CASCADE, "encryptionKey" TEXT NOT NULL, "scopes" TEXT[] NOT NULL, "expires" TIMESTAMP(3) NOT NULL, "heartbeat" TIMESTAMP(3) NOT NULL);
+CREATE TABLE "McpGrant" ("id" TEXT PRIMARY KEY, "linkId" TEXT NOT NULL REFERENCES "McpLink"("id") ON DELETE CASCADE, "challenge" TEXT NOT NULL, "scopes" TEXT[] NOT NULL, "tokenHash" TEXT UNIQUE, "expires" TIMESTAMP(3) NOT NULL);
+CREATE TABLE "McpJob" ("id" TEXT PRIMARY KEY, "linkId" TEXT NOT NULL REFERENCES "McpLink"("id") ON DELETE CASCADE, "envelope" TEXT NOT NULL, "result" TEXT, "claimed" BOOLEAN NOT NULL DEFAULT false, "expires" TIMESTAMP(3) NOT NULL);
+CREATE INDEX "McpJob_linkId_claimed_expires_idx" ON "McpJob"("linkId","claimed","expires");

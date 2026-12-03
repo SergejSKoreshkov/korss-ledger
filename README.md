@@ -56,3 +56,5 @@ Portfolio analysis provides concentration, allocation, quote coverage and instru
 Use the Balance category shortcuts for everyday entries and Portfolio for dated prices and evolution. See [daily tracking and price history](docs/price-history.md).
 
 [Connect a desktop AI assistant with granular MCP permissions](docs/mcp.md)
+
+[Connect ChatGPT to the hosted MCP endpoint](docs/mcp.md#connect-chatgpt)
