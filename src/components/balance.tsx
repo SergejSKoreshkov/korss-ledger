@@ -3,6 +3,7 @@ import {useState} from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type {state} from '@/lib/vault-workspace';
 import {accountName} from '@/lib/catalog';
+import {CategoryIcon} from './category-icon';
 import {taxDate} from '@/lib/money';
 type Data=Awaited<ReturnType<typeof state>>;
 export const euro=(n:number)=>n.toLocaleString('en-IE',{style:'currency',currency:'EUR'});
@@ -78,7 +79,7 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     <div className="sheet-tabs">{[['Balance','overview'],['Operations','transactions'],['Portfolio','assets'],['Taxes','taxes']].map(([label,id])=><button key={id} aria-current={id==='overview'?'page':undefined} onClick={()=>navigate(id)}>{label}</button>)}</div>
     <section className="quick-log">
       <div className="balance-title"><h2>Add an expense</h2><button onClick={()=>entry('Income',selected)}><Plus size={15}/> Income</button></div>
-      <div className="quick-categories">{data.spendingCategories.map((category,i)=><button key={category} onClick={()=>entry('Expense',selected,category)}><i style={{background:hues[i%hues.length]}}/>{category}</button>)}</div>
+      <div className="quick-categories">{data.spendingCategories.map(category=><button key={category} onClick={()=>entry('Expense',selected,category)}><CategoryIcon category={category}/>{category}</button>)}</div>
     </section>
     <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · {currentReport?'Reported balance':'Latest available value'}</small><h2>{valued.length?euro(total):'—'}</h2>
     {currentReport?<small>{currentReport.source} · recorded {currentReport.recordedOn}</small>:!!reports&&<small>Includes {reports} dated provider {reports===1?'balance':'balances'}.</small>}
@@ -113,6 +114,6 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     <div className="pulse" role="img" aria-label="Daily income above the baseline and net spending below it">{flows.map((d,i)=><div key={i} title={(i+1)+' · income '+euro(d.income)+' · spending '+euro(d.spend)}><i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'#38a0d4'}}/><b style={{height:Math.max(0,d.spend)/peak*38,background:'#c45c94'}}/></div>)}</div>
     <div className="daily-actions">{['Expense','Income','Transfer'].map(k=><button key={k} onClick={()=>entry(k,selected)}><Plus size={14}/>{k}</button>)}</div>
     <div className="sheet-bottom"><section><h2>Recent operations</h2>{activity.slice(-5).reverse().map(({e,date})=><button className="operation-line" key={e.id} onClick={()=>openEvent(e.id)}><span>{e.description}<small>{date} · {title(e.account)}</small></span><strong>{e.valueEur===null?e.symbol:euro(Number(e.valueEur))}</strong></button>)}{!activity.length&&<p>No operations in this month.</p>}</section>
-    <section><h2>Spending by category</h2>{[...categories].sort((a,b)=>b[1]-a[1]).map(([k,v])=><div className="category-line" key={k}><span>{k}</span><strong>{euro(v)}</strong></div>)}{!categories.size&&<p>No recorded spending in this month.</p>}</section></div>
+    <section><h2>Spending by category</h2>{[...categories].sort((a,b)=>b[1]-a[1]).map(([k,v])=><div className="category-line" key={k}><span className="category-label"><CategoryIcon category={k}/>{k}</span><strong>{euro(v)}</strong></div>)}{!categories.size&&<p>No recorded spending in this month.</p>}</section></div>
   </div>;
 }

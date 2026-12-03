@@ -4,6 +4,7 @@ import {accountName} from '@/lib/catalog';
 import {defaultCategoryMatches} from '@/lib/engine';
 import type {state} from '@/lib/vault-workspace';
 import {tint} from './balance';
+import {CategoryIcon} from './category-icon';
 type Data=Awaited<ReturnType<typeof state>>;
 type Save=(path:string,body:Record<string,unknown>)=>Promise<boolean>;
 export function DailyEntry({data,initial,account,category,save,close}:{data:Data;initial:string;account:string;category:string;save:Save;close:()=>void}){
@@ -21,7 +22,7 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
       if(await save('daily',{...fields,amount,description:String(fields.description||'').trim()||String(kind==='Expense'?fields.category:kind),kind:kind==='Expense'?'EXPENSE':kind==='Income'?'INCOME':'INTERNAL'}))close();
     }finally{setSaving(false);}
   }
-  return <form onSubmit={submit}><h2>{kind==='Expense'&&category?category:'Add '+kind.toLowerCase()}</h2>
+  return <form onSubmit={submit}><h2>{kind==='Expense'&&category?<span className="category-label"><CategoryIcon category={category}/>{category}</span>:'Add '+kind.toLowerCase()}</h2>
     {!category&&<label>Operation<select value={kind} onChange={e=>setKind(e.target.value)}>{['Expense','Income','Transfer'].map(k=><option key={k}>{k}</option>)}</select></label>}
     <label>Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00" required/></label>
     {kind!=='Transfer'&&(kind==='Expense'&&category?<input name="category" type="hidden" value={category}/>:<label>Category<select key={kind} name="category" defaultValue="Other">{(kind==='Income'?data.incomeCategories:data.spendingCategories).map(c=><option key={c}>{c}</option>)}</select></label>)}
@@ -99,12 +100,12 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
       <label>Match against<select name="matchMode"><option value="merchant">Merchant name</option><option value="phrase">Full statement description</option></select></label>
       <button>Save matching names</button>
     </form>
-    {direction==='spending'&&<details><summary>Built-in matching names</summary><dl>{categories.map(category=><div key={category}><dt>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>}
+    {direction==='spending'&&<details><summary>Built-in matching names</summary><dl>{categories.map(category=><div key={category}><dt className="category-label"><CategoryIcon category={category}/>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>}
     {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
       event.preventDefault();
       void save('categories/rule',{contains:rule.contains,direction,matchMode:rule.matchMode??'legacy',...Object.fromEntries(new FormData(event.currentTarget))});
     }}>
-      <strong>{rule.contains}</strong>
+      <strong className="category-label"><CategoryIcon category={rule.category}/>{rule.contains}</strong>
       <label>Category<select name="category" defaultValue={rule.category}>{categories.map(category=><option key={category}>{category}</option>)}</select></label>
       <div><button>Update</button> <button type="button" onClick={()=>void remove(rule.id)}>Remove</button></div>
     </form>)}

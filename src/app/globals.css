@@ -73,3 +73,6 @@
 .mcp-lock fieldset { display: grid; gap: .5rem; margin-block: 1rem; }
 .mcp-lock fieldset label { display: flex; align-items: baseline; gap: .5rem; }
 .mcp-lock fieldset input { flex: 0 0 auto; width: auto; }
+
+.category-label { display: inline-flex; align-items: center; gap: .45rem; }
+.category-icon { flex: 0 0 auto; color: var(--muted); }
