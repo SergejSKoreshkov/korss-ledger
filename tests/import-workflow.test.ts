@@ -253,3 +253,21 @@ test('basket rebalance native valuations can price assets without resolving tax 
  assert.equal(data.holdings[0].provider,'Statement valuation');
  assert.match(data.groups[0].reason,/Basket rebalance/);
 });
+
+test('market prices replace stale trade estimates and affect history without changing tax',()=>{
+ const {workspace,add}=fixture();
+ const today=taxDate(new Date().toISOString());
+ const first=shiftDay(today,-10);
+ add('trading.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+first+',UI,BUY,2,45,90,EUR,1\n');
+ const before=state(workspace,Number(today.slice(0,4)));
+ assert.equal(before.holdings.find(h=>h.key==='stock:UI')?.value,'90.00');
+ workspace.marketSeries={'stock:UI':{request:{provider:'yahoo',symbol:'UI',currency:'EUR'},fetchedAt:new Date().toISOString(),points:[
+  {day:shiftDay(today,-5),price:'55',source:'Yahoo Finance close'},
+  {day:today,price:'70',source:'Yahoo Finance latest'}
+ ]}};
+ const current=state(workspace,Number(today.slice(0,4)));
+ assert.equal(current.holdings.find(h=>h.key==='stock:UI')?.value,'140.00');
+ assert.deepEqual(current.tax,before.tax);
+ assert.equal(portfolioHistory(workspace,'',30).history.at(-1)?.day,today);
+ assert.equal(portfolioHistory(workspace,'',30).growth.find(item=>item.key==='stock:UI')?.change?.percent,'27.27');
+});

@@ -147,9 +147,11 @@ export function workspaceActions(vault: ClientVault) {
         if (previous.costMethod !== data.costMethod && new Date().getFullYear() - previous.costMethodSince < 10 && workspace.rows.length) throw Error('The saved cost method is within its ten-year commitment. Review the historical method before changing it.');
         workspace.settings = {...previous, ...data};
       } else if (path === 'asset') {
-        const data = z.object({key: z.string(), name: z.string().max(120).optional(), provider: z.literal('manual'), manualPrice: decimal.nullable(), priceDate: z.iso.date().nullable()}).parse(input);
+        const data = z.object({key: z.string(), name: z.string().max(120).optional(), provider: z.literal('manual'), manualPrice: decimal.nullable(), priceDate: z.iso.date().nullable(), marketSymbol:z.string().regex(/^[A-Za-z0-9.^=-]{1,48}$/).nullable().optional(), marketCurrency:z.string().regex(/^[A-Z]{3}$/).nullable().optional()}).parse(input);
         const prior = workspace.assets.find(item => item.key === data.key) ?? defaultAsset(data.key);
         replaceRecord(workspace.assets, item => item.key === data.key, {...prior, ...data, providerId: null});
+        if(workspace.marketSeries&&(data.marketSymbol!==undefined&&data.marketSymbol!==prior.marketSymbol
+          ||data.marketCurrency!==undefined&&data.marketCurrency!==prior.marketCurrency))delete workspace.marketSeries[data.key];
         if (data.priceDate && data.manualPrice) {
           const instrument = instrumentId(data.key, 'manual', null);
           replaceRecord(workspace.prices, p => p.instrument === instrument && p.day === data.priceDate, {
@@ -224,7 +226,7 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, day
   const today=taxDate(new Date().toISOString());
   const reported=(workspace.accountValuations??[]).filter(item=>includesInvestmentAccount(item.account,account))
     .map(item=>({account:item.account,day:item.recordedOn,amountEur:item.amountEur}));
-  const end=reported.some(item=>item.day===today)?today:shiftDay(today,-1);
+  const end=today;
   const first=shiftDay(end,1-days);
   const current = state(workspace, Number(end.slice(0, 4)));
   const ids = new Map(current.assets.map(asset => [instrumentId(asset.key, asset.provider, asset.provider === 'manual' ? null : asset.providerId), asset.key]));
@@ -239,7 +241,7 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, day
     history: evolution(current.events, points, end, days, account, reported),
     growth: [...held].sort().map(key => {
       const instrument=points.filter(point=>point.key===key);
-      const closing=priceGrowth(instrument.filter(point=>point.source==='Imported close'),first,end);
+      const closing=priceGrowth(instrument.filter(point=>!point.source.startsWith('Statement ')),first,end);
       return {key,change:closing??priceGrowth(instrument,first,end)};
     })
   };

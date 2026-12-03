@@ -5,6 +5,7 @@ import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
 import type {PricePoint} from './price-history';
+import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
 import {hash, parseStatement} from './parser';
@@ -24,7 +25,7 @@ type ImportBatch = {
   createdAt: string;
 };
 type Account = AccountPolicy & {displayName: string | null; color: string | null};
-type Asset = {key: string; name: string | null; provider: string; providerId: string | null; manualPrice: string | null; priceDate: string | null};
+type Asset = {key: string; name: string | null; provider: string; providerId: string | null; manualPrice: string | null; priceDate: string | null; marketSymbol?:string|null; marketCurrency?:string|null};
 
 export const defaultAccount = (account: string): Account => ({
   account, displayName: null, color: null, regime: 'ordinary', effectiveOn: null, evidence: null, openingContributionEur: null
@@ -56,6 +57,7 @@ export type VaultWorkspace = {
   manual: (Event & {group?: string})[];
   history: {action: string; detail: unknown; createdAt: string}[];
   prices: {instrument: string; day: string; price: string; source: string}[];
+  marketSeries?: Record<string,{request:MarketRequest; fetchedAt:string; points:Omit<PricePoint,'key'>[]}>;
   quotes: {assetKey: string; priceEur: string; provider: string; asOf: string; fetchedAt: string}[];
 };
 
@@ -344,12 +346,15 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
-  const observations=[...statementPrices(events,rates),...cashPrices(rates),...importedPrices(rows,rates)];
+  const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=taxDate(new Date().toISOString())).map(point=>({...point,key})));
+  const observations=[...statementPrices(events,rates),...cashPrices(rates),...marketPoints,...importedPrices(rows,rates)];
   const referencePrices=[...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const latestReferences = new Map<string,PricePoint>();
   for (const point of referencePrices) {
     const prior = latestReferences.get(point.key);
-    if (!prior || point.day>=prior.day) latestReferences.set(point.key,point);
+    const isStatement=point.source.startsWith('Statement ');
+    const priorStatement=prior?.source.startsWith('Statement ');
+    if(!prior||priorStatement&&!isStatement||priorStatement===isStatement&&point.day>=prior.day)latestReferences.set(point.key,point);
   }
   const bankBalances=bankSnapshots(workspace);
   const positionMap=new Map(positions(events).map(position=>[position.account+'|'+position.key,position]));
@@ -371,7 +376,8 @@ export function state(workspace: VaultWorkspace, year: number) {
     const configured = setting?.provider==='manual' ? setting.manualPrice : quote?.priceEur;
     const reference = latestReferences.get(position.key);
     const configuredOn=setting?.provider==='manual'?setting.priceDate:quote?.asOf.slice(0,10);
-    const fallback = !eurCash && reference && (!configured || !!configuredOn && !reference.source.startsWith('Statement ') && reference.day>configuredOn) ? reference : undefined;
+    const market = reference && !reference.source.startsWith('Statement ');
+    const fallback = !eurCash && reference && (!configured || (setting?.provider!=='manual' && market && !!configuredOn && reference.day>configuredOn)) ? reference : undefined;
     const chosen = eurCash ? '1' : fallback?.price ?? configured;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
@@ -388,8 +394,15 @@ export function state(workspace: VaultWorkspace, year: number) {
     if (holding.value===null) continue;
     holdingsValue.set(holding.account,(holdingsValue.get(holding.account)??D(0)).plus(holding.value));
   }
+  const currentMarkets=new Map<string,string>();
+  for(const holding of holdings){
+    if(holding.key.startsWith('cash:')||holding.value===null||!holding.asOf||!/^(Yahoo Finance|CoinGecko|Kraken|Frankfurter \/ ECB market FX)/.test(holding.provider))continue;
+    const day=holding.asOf.slice(0,10);
+    if(day>(currentMarkets.get(holding.account)??''))currentMarkets.set(holding.account,day);
+  }
   const accountValues=accounts.map(({account})=>{
-    const report=recorded.get(account)??null;
+    const saved=recorded.get(account);
+    const report=saved&&(currentMarkets.get(account)??'')<=saved.recordedOn?saved:null;
     const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
     return {account,amountEur:report?.amountEur??reconstructed,reconstructed,report};
   });

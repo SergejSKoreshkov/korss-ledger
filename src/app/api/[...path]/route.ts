@@ -1,5 +1,7 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
+import {marketRequest} from '@/lib/market-feeds';
+import {fetchMarket} from '@/lib/market-provider';
 import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
 import {vaultPartCount, vaultPartSize, vaultSizeLimit} from '@/lib/vault-transfer';
@@ -16,8 +18,8 @@ const challenge = z.object({publicKey: publicId, intent: z.enum(['register', 'lo
 const proof = z.object({publicKey: publicId, intent: z.enum(['register', 'login']), nonce: publicId, proof: z.string().regex(/^[A-Za-z0-9_-]{86}$/)}).strict();
 const json = (body: unknown, status = 200) => NextResponse.json(body, {status, headers: noStore});
 
-async function readCiphertext(request: NextRequest) {
-  if (Number(request.headers.get('content-length')) > vaultPartSize || !request.body) return null;
+async function readCiphertext(request: NextRequest, limit=vaultPartSize) {
+  if (Number(request.headers.get('content-length')) > limit || !request.body) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -26,7 +28,7 @@ async function readCiphertext(request: NextRequest) {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.length;
-      if (size > vaultPartSize) {
+      if (size > limit) {
         await reader.cancel();
         return null;
       }
@@ -63,6 +65,17 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const response = json({ok: true});
       response.cookies.delete(SESSION_COOKIE);
       return response;
+    }
+    if(path==='market/prices'&&request.method==='POST'){
+      const owner=await accountFor(request);
+      if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      const bytes=await readCiphertext(request,4096);
+      if(!bytes)return json({error:'Invalid price request.'},400);
+      const inputs=z.array(marketRequest).min(1).max(4).parse(JSON.parse(new TextDecoder().decode(bytes)));
+      return json(await Promise.all(inputs.map(async input=>{
+        try{return {points:await fetchMarket(input)};}
+        catch{return {points:[],unavailable:true};}
+      })));
     }
     const [resource, item, id, index, extra] = path.split('/');
     if (resource !== 'vault') return json({error: 'Not found.'}, 404);
