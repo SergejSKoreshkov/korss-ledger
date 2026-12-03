@@ -133,3 +133,16 @@ test('excludes a uniquely matched bank-to-broker payment from spending',()=>{
   assert.equal(current.events.filter(item=>item.kind==='INTERNAL').length,1);
   assert.equal(current.expenses.total,'25.00');
 });
+
+test('moves imported transactions to a manual tracked account after an explicit VID link',async()=>{
+  const {workspace,api,add}=fixture();
+  const iban='LV00TEST1234';
+  await api('daily',{date:'2026-01-05',account:'Checking',kind:'INCOME',description:'Manual deposit',amount:'10'});
+  add('history.csv','Date,Description,Amount,Currency,Account\n2026-01-06,Rimi,-5,EUR,'+iban+'\n');
+  add('vid.xml','<BankAccounts><AccountRecordResponseListStructure><AccountRecord><AccountNumber>'+iban+'</AccountNumber></AccountRecord></AccountRecordResponseListStructure></BankAccounts>');
+  const record=state(workspace,2026).vidAccounts[0];
+  await api('account/vid',{id:record.id,account:'Checking'});
+  const next=state(workspace,2026);
+  assert.deepEqual(next.accounts.map(item=>item.account),['Checking']);
+  assert.ok(next.events.every(item=>item.account==='Checking'));
+});

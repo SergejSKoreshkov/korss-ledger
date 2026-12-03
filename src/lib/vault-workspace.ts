@@ -95,7 +95,8 @@ function bankReference(row:SourceRow) {
 
 function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:string) {
   const match=number?workspace.vidLinks?.[hash(number)]:undefined;
-  return match && workspace.accounts.some(account=>account.account===match) ? match : bankAccountKey(scope,number);
+  const exists = match && (workspace.accounts.some(account=>account.account===match) || workspace.manual.some(event=>event.account===match));
+  return exists ? match : bankAccountKey(scope,number);
 }
 
 function bankSnapshots(workspace:VaultWorkspace) {
