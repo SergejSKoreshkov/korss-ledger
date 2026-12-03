@@ -33,11 +33,14 @@ export const defaultSettings = {
   id: 'main', personalCode: '', name: '', email: '', phone: '', costMethod: 'FIFO', costMethodSince: 2020
 };
 
+type AccountValuation = {account:string;amountEur:string;recordedOn:string;source:string};
+
 export type VaultWorkspace = {
   version: 1;
   theme?: 'light' | 'dark';
   spendingCategories?: string[];
   vidLinks?: Record<string, string>;
+  accountValuations?: AccountValuation[];
   imports: ImportBatch[];
   identities: {key: string; fingerprint: string}[];
   rows: (SourceRow & {batchId: string})[];
@@ -360,6 +363,17 @@ export function state(workspace: VaultWorkspace, year: number) {
       stale: !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
     };
   });
+  const recorded = new Map((workspace.accountValuations??[]).map(item=>[item.account,item]));
+  const holdingsValue = new Map<string,ReturnType<typeof D>>();
+  for (const holding of holdings) {
+    if (holding.value===null) continue;
+    holdingsValue.set(holding.account,(holdingsValue.get(holding.account)??D(0)).plus(holding.value));
+  }
+  const accountValues=accounts.map(({account})=>{
+    const report=recorded.get(account)??null;
+    const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
+    return {account,amountEur:report?.amountEur??reconstructed,reconstructed,report};
+  });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);
   const groups = reviewGroups(events, year);
@@ -369,8 +383,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, statementAccounts, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
-      unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: holdings.reduce((sum, h) => sum.plus(h.value || 0), D(0)).toFixed(2)}
+      unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}
   };
 }

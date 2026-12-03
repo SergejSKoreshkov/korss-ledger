@@ -83,6 +83,17 @@ export function workspaceActions(vault: ClientVault) {
         const current = state(workspace, year);
         if (!current.vidAccounts.some(item => item.id === id) || !current.accounts.some(item => item.account === account)) throw Error('Choose an imported VID record and a tracked account.');
         workspace.vidLinks = {...workspace.vidLinks, [id]:account};
+      } else if (path === 'account/valuation') {
+        const data=z.object({account:accountName,amountEur:z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/),recordedOn:z.iso.date(),source:z.string().trim().min(2).max(100)}).parse(input);
+        if (!state(workspace,year).accounts.some(item=>item.account===data.account)) throw Error('Choose a tracked account.');
+        const valuations=workspace.accountValuations??[];
+        replaceRecord(valuations,item=>item.account===data.account,data);
+        workspace.accountValuations=valuations;
+        record(workspace,'account.valuation',data);
+      } else if (path === 'account/valuation/remove') {
+        const {account}=z.object({account:accountName}).parse(input);
+        workspace.accountValuations=(workspace.accountValuations??[]).filter(item=>item.account!==account);
+        record(workspace,'account.valuation.remove',{account});
       } else if (path === 'review/group') {
         const data = z.object({key:z.string().max(1000), count:z.number().int().positive(), treatment:z.enum(['income','exempt','rebate']), note:z.string().trim().min(5).max(2000)}).parse(input);
         const group = reviewGroups(state(workspace, year).events, year).find(item=>item.key===data.key);

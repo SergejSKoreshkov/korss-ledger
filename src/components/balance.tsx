@@ -13,21 +13,54 @@ export function tint(key:string){
 }
 export default function Balance({data,navigate,openEvent,entry}:{data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void}){
   const days=data.events.map(e=>taxDate(e.date));
-  const latest=days.filter(d=>d.startsWith(String(data.year))).at(-1);
   const today=taxDate(new Date().toISOString());
-  const [month,setMonth]=useState(Number((today.startsWith(String(data.year))?today:latest)?.slice(5,7)||'12'));
+  const expenseById=new Map(data.expenses.rows.map(row=>[row.eventId,row]));
+  const lastActivity=new Map<string,string>();
+  const lastCashFlow=new Map<string,string>();
+  data.events.forEach((event,index)=>{
+    const day=days[index];
+    lastActivity.set(event.account,day);
+    if(day.startsWith(String(data.year))&&(event.kind==='INCOME'||expenseById.has(event.id))){
+      lastCashFlow.set(event.account,day);
+      lastCashFlow.set('',day);
+    }
+  });
+  const currentMonthHasActivity=data.events.some((event,index)=>days[index].startsWith(today.slice(0,7))&&
+    (event.kind==='INCOME'||expenseById.has(event.id)));
+  const initialDay=currentMonthHasActivity?today:lastCashFlow.get('')??(today.startsWith(String(data.year))?today:days.filter(day=>day.startsWith(String(data.year))).at(-1));
+  const [month,setMonth]=useState(Number(initialDay?.slice(5,7)||'12'));
   const [selected,select]=useState('');
   const period=data.year+'-'+String(month).padStart(2,'0');
   const profile=(a:string)=>data.accounts.find(p=>p.account===a);
-  const title=(a:string)=>profile(a)?.displayName||accountName(a);
+  const registryByAccount=new Map(data.vidAccounts.filter(item=>item.account).map(item=>[item.account,item]));
+  const statementAccounts=new Set(data.statementAccounts.map(item=>item.account));
+  const title=(account:string)=>{
+    const registered=registryByAccount.get(account);
+    return profile(account)?.displayName||(registered?registered.institution+' •••• '+registered.lastFour:
+      statementAccounts.has(account)&&account.includes(':bank-')?'Swedbank •••• '+account.split(':bank-').at(-1)?.split('-')[0]:accountName(account));
+  };
   const hue=(a:string)=>profile(a)?.color||tint(a);
   const accounts=[...new Set([...data.accounts.map(p=>p.account),...data.events.map(e=>e.account)])].sort();
+  const tracked=new Set(accounts);
+  const needsStatement=data.vidAccounts.filter(item=>!item.account||!tracked.has(item.account)||!lastActivity.has(item.account)&&!statementAccounts.has(item.account));
+  function selectAccount(account:string){
+    if(selected===account){select('');return;}
+    select(account);
+    const latest=lastCashFlow.get(account);
+    const hasCashFlow=data.events.some((event,index)=>event.account===account&&days[index].startsWith(period)&&
+      (event.kind==='INCOME'||expenseById.has(event.id)));
+    if(latest&&!hasCashFlow)setMonth(Number(latest.slice(5,7)));
+  }
   const activeHoldings=data.holdings.filter(h=>!selected||selected===h.account);
-  const priced=activeHoldings.filter(h=>h.value!==null),total=priced.reduce((s,h)=>s+Number(h.value),0);
-  const amount=(a:string)=>data.holdings.filter(h=>h.account===a).reduce((s,h)=>s+Number(h.value||0),0);
+  const valueByAccount=new Map(data.accountValues.map(item=>[item.account,item]));
+  const valued=data.accountValues.filter(item=>(!selected||item.account===selected)&&item.amountEur!==null);
+  const total=valued.reduce((sum,item)=>sum+Number(item.amountEur),0);
+  const amount=(account:string)=>Number(valueByAccount.get(account)?.amountEur??0);
+  const currentReport=selected?valueByAccount.get(selected)?.report:null;
+  const reports=valued.filter(item=>item.report).length;
+  const unpriced=activeHoldings.filter(item=>item.value===null&&!valueByAccount.get(item.account)?.report).length;
   const weights=accounts.map(a=>Math.max(0,amount(a)));
   const activity=data.events.map((e,i)=>({e,date:days[i]})).filter(({e,date})=>date.startsWith(period)&&(!selected||e.account===selected));
-  const expenseById=new Map(data.expenses.rows.map(r=>[r.eventId,r]));
   const flows=Array.from({length:new Date(data.year,month,0).getDate()},()=>({income:0,spend:0}));
   let missing=0;const categories=new Map<string,number>();
   for(const {e,date} of activity){
@@ -47,16 +80,34 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
       <div className="balance-title"><h2>Add an expense</h2><button onClick={()=>entry('Income',selected)}><Plus size={15}/> Income</button></div>
       <div className="quick-categories">{data.spendingCategories.map((category,i)=><button key={category} onClick={()=>entry('Expense',selected,category)}><i style={{background:hues[i%hues.length]}}/>{category}</button>)}</div>
     </section>
-    <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · Current priced balance</small><h2>{priced.length?euro(total):'—'}</h2><small>{activeHoldings.length-priced.length} unpriced positions</small>
+    <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · {currentReport?'Reported balance':'Latest available value'}</small><h2>{valued.length?euro(total):'—'}</h2>
+    {currentReport?<small>{currentReport.source} · recorded {currentReport.recordedOn}</small>:!!reports&&<small>Includes {reports} dated provider {reports===1?'balance':'balances'}.</small>}
+    {!!unpriced&&<small>{unpriced} unpriced positions</small>}
     <svg viewBox="0 0 400 62" className="flow-line" role="img" aria-label="Cumulative recorded net cash flow this month"><polyline points={points} fill="none" stroke="#8a6cbc" strokeWidth="2" strokeLinejoin="round"/></svg>
     <small>Cumulative net cash flow · {period}</small>
     <div className="three-totals">{[['Income',income],['Net flow',income-spend],['Spending',spend]].map(([k,v])=><div key={k}><small>{k}</small><strong>{euro(Number(v))}</strong></div>)}</div>
     {!!missing&&<small>{missing} entries need EUR values.</small>}
     <div className="spectrum" aria-label="Share of positive priced account balances">{accounts.map((a,i)=>weights[i]>0&&<i key={a} style={{flex:weights[i],background:hue(a)}} title={title(a)}/>)}</div></section>
     <div className="balance-title"><h2>Accounts</h2><button onClick={()=>navigate('accounts')}>Manage accounts</button></div>
-    <div className="sheet-accounts">{accounts.map(a=>{const held=data.holdings.filter(h=>h.account===a);
-      return <button key={a} aria-pressed={a===selected} onClick={()=>select(a===selected?'':a)}><span>{title(a)}</span><strong>{held.some(h=>h.value!==null)||!held.length?euro(amount(a)):'—'}</strong><i style={{background:hue(a)}}/><small>{held.length} positions · {held.filter(h=>h.value===null).length} unpriced</small></button>})}</div>
-    {!accounts.length&&<button onClick={()=>navigate('imports')}>Import account history</button>}
+    <div className="sheet-accounts">{accounts.map(account=>{
+      const held=data.holdings.filter(item=>item.account===account);
+      const report=valueByAccount.get(account)?.report;
+      const hasBalance=valueByAccount.get(account)?.amountEur!=null||!held.length&&lastActivity.has(account);
+      const registered=registryByAccount.get(account);
+      return <button key={account} aria-pressed={account===selected} onClick={()=>selectAccount(account)}>
+        <span>{title(account)}</span><strong>{hasBalance?euro(amount(account)):'—'}</strong>
+        <i style={{background:hue(account)}}/>
+        <small>{registered?'VID registered · ':''}{held.length} positions{held.some(item=>item.value===null)?' · '+held.filter(item=>item.value===null).length+' unpriced':''}</small>
+        {report&&<small>{report.source} · {report.recordedOn}</small>}
+        {lastActivity.has(account)&&<small>Latest activity · {lastActivity.get(account)}</small>}
+      </button>;
+    })}</div>
+    {!accounts.length&&!needsStatement.length&&<button onClick={()=>navigate('imports')}>Import account history</button>}
+    {!!needsStatement.length&&<section className="panel vid-overview">
+      <div className="panel-title"><h2>VID accounts awaiting statements</h2><button onClick={()=>navigate('imports')}>Import bank statement</button></div>
+      <p>These accounts are in your VID register. Import a matching statement to add their balances and spending.</p>
+      <ul>{needsStatement.map(account=><li key={account.id}><strong>{account.institution} · •••• {account.lastFour}</strong><small>{account.type||'VID account'}</small></li>)}</ul>
+    </section>}
     {selected&&<button onClick={()=>select('')}>Clear account filter</button>}
     <div className="balance-title"><h2>Operations</h2><small>Daily income and spending</small></div>
     <div className="pulse" role="img" aria-label="Daily income above the baseline and net spending below it">{flows.map((d,i)=><div key={i} title={(i+1)+' · income '+euro(d.income)+' · spending '+euro(d.spend)}><i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'#38a0d4'}}/><b style={{height:Math.max(0,d.spend)/peak*38,background:'#c45c94'}}/></div>)}</div>

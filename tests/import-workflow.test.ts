@@ -146,3 +146,20 @@ test('moves imported transactions to a manual tracked account after an explicit 
   assert.deepEqual(next.accounts.map(item=>item.account),['Checking']);
   assert.ok(next.events.every(item=>item.account==='Checking'));
 });
+
+test('uses a reported account balance once without changing the reconstructed holdings or tax',async()=>{
+  const {workspace,api,add}=fixture();
+  add('trading.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-03,TEST,BUY,2,45,91,EUR,1\n');
+  await api('daily',{date:'2026-01-05',account:'Checking',kind:'INCOME',description:'Manual deposit',amount:'20'});
+  const before=state(workspace,2026);
+  assert.equal(before.statistics.portfolioValue,'19.00');
+  const account=before.accounts.find(item=>item.account.endsWith(':revolut'))!.account;
+  await api('account/valuation',{account,amountEur:'125.50',recordedOn:'2026-02-01',source:'Broker app'});
+  const updated=state(workspace,2026);
+  assert.equal(updated.statistics.portfolioValue,'145.50');
+  assert.equal(updated.accountValues.find(item=>item.account===account)?.reconstructed,'-1.00');
+  assert.deepEqual(updated.holdings,before.holdings);
+  assert.deepEqual(updated.tax,before.tax);
+  await api('account/valuation/remove',{account});
+  assert.equal(state(workspace,2026).statistics.portfolioValue,'19.00');
+});

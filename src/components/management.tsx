@@ -38,6 +38,24 @@ export function Accounts({data,save,openImports}:{data:Data;save:Save;openImport
   return <><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
     {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
       <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/>{data.statementAccounts.filter(item=>item.account===a.account).map(item=><small key={item.currency}>Swedbank {item.position} balance · {item.currency} · {item.date}</small>)}</label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
+    {!!data.accounts.length&&<details className="account-valuations">
+      <summary>Reported account balances</summary>
+      <p>Enter the total shown by your provider in EUR. Overview uses this dated total for the account. Individual holdings keep their own prices.</p>
+      {data.accounts.map(account=>{
+        const current=data.accountValues.find(item=>item.account===account.account)?.report;
+        return <form className="form-grid" key={account.account+':'+(current?.recordedOn??'')} onSubmit={async event=>{
+          event.preventDefault();
+          const fields=Object.fromEntries(new FormData(event.currentTarget));
+          await save('account/valuation',{...fields,account:account.account,amountEur:String(fields.amountEur).trim().replace(',','.')});
+        }}>
+          <div><strong>{account.displayName||accountName(account.account)}</strong></div>
+          <label>Reported balance in EUR<input name="amountEur" defaultValue={current?.amountEur??''} inputMode="decimal" required/></label>
+          <label>Recorded date<input name="recordedOn" type="date" defaultValue={current?.recordedOn??new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date())} required/></label>
+          <label>Source<input name="source" defaultValue={current?.source??''} placeholder="Provider app or statement" minLength={2} maxLength={100} required/></label>
+          <div><button>Save reported balance</button> {current&&<button type="button" onClick={()=>void save('account/valuation/remove',{account:account.account})}>Remove reported balance</button>}</div>
+        </form>;
+      })}
+    </details>}
     {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>
     <section className="panel">
       <div className="panel-title"><h2>VID account register</h2><button onClick={openImports}>Import VID account list</button></div>
