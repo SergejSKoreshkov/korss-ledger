@@ -32,7 +32,7 @@ export const workflowDefinitions=[
  {name:'list_accounts',description:'Read tracked account identifiers, valuation coverage and masked VID account links',schema:z.strictObject(pageArgs)},
  {name:'list_imports',description:'Read statement names, import dates, formats and row counts',schema:z.strictObject(pageArgs)},
  {name:'list_holdings',description:'Read holdings with quantities, valuations, dated price sources and missing data',schema:z.strictObject({...pageArgs,account:identifier.optional()})},
- {name:'portfolio_history',description:'Read dated portfolio valuations and contribution history in pages',schema:z.strictObject({...pageArgs,days:z.number().int().min(1).max(365),account:identifier.optional()})},
+ {name:'portfolio_history',description:'Read dated portfolio valuations and contribution history in pages',schema:z.strictObject({...pageArgs,days:z.union([z.number().int().min(1).max(365),z.literal('all')]),account:identifier.optional()})},
  {name:'list_transactions',description:'Read normalized transactions for a year, optionally filtered by account or search text',schema:z.strictObject({...pageArgs,year,account:identifier.optional(),search:z.string().trim().max(80).optional()})},
  {name:'spending_summary',description:'Read annual spending totals by category and month',schema:z.strictObject({year})},
  {name:'list_tax_items',description:'Read paged draft tax disposals, income or warnings for a year',schema:z.strictObject({...pageArgs,year,section:z.enum(['disposals','income','warnings'])})},
@@ -72,7 +72,7 @@ function requireApproval(found:unknown,expected:string,approve:(s:string)=>boole
 }
 function value(e:{valueEur:string|null}){return D(e.valueEur??0);}
 export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,approve:(s:string)=>boolean){
- const fields=args as {year?:number;offset?:number;account?:string;groupId?:string;eventId?:string;search?:string;days?:number};
+ const fields=args as {year?:number;offset?:number;account?:string;groupId?:string;eventId?:string;search?:string;days?:number|'all'};
  const y=fields.year??todayYear();
  const from=fields.offset??0;
  const data=state(w,y);

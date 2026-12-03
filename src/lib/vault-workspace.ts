@@ -57,7 +57,7 @@ export type VaultWorkspace = {
   manual: (Event & {group?: string})[];
   history: {action: string; detail: unknown; createdAt: string}[];
   prices: {instrument: string; day: string; price: string; source: string}[];
-  marketSeries?: Record<string,{request:MarketRequest; fetchedAt:string; points:Omit<PricePoint,'key'>[]}>;
+  marketSeries?: Record<string,{request:MarketRequest; fetchedAt:string; historyFetchedAt?:string; points:Omit<PricePoint,'key'>[]}>;
   quotes: {assetKey: string; priceEur: string; provider: string; asOf: string; fetchedAt: string}[];
 };
 
@@ -346,7 +346,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
-  const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=taxDate(new Date().toISOString())).map(point=>({...point,key})));
+  const today=taxDate(new Date().toISOString());
+  const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
   const observations=[...statementPrices(events,rates),...cashPrices(rates),...marketPoints,...importedPrices(rows,rates)];
   const referencePrices=[...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const latestReferences = new Map<string,PricePoint>();

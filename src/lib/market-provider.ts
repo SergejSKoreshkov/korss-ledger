@@ -19,8 +19,18 @@ async function publicData(url:string,headers?:Record<string,string>){
  if(!response.ok)throw Error('Market provider returned '+response.status);
  return response.json();
 }
+const cryptoTickers:Record<string,string>={bitcoin:'BTC-EUR',ethereum:'ETH-EUR',solana:'SOL-EUR','crypto-com-chain':'CRO-EUR',ripple:'XRP-EUR',
+ litecoin:'LTC-EUR',chainlink:'LINK-EUR',dogecoin:'DOGE-EUR',polkadot:'DOT-EUR',cardano:'ADA-EUR',tether:'USDT-EUR','usd-coin':'USDC-EUR',
+ 'shiba-inu':'SHIB-EUR',near:'NEAR-EUR',celestia:'TIA-EUR',helium:'HNT-EUR',thorchain:'RUNE-EUR',cosmos:'ATOM-EUR',binancecoin:'BNB-EUR'};
+
+async function yahooChart(symbol:string,start:string,today:string){
+ const epoch=(day:string)=>Date.parse(day+'T00:00:00Z')/1000;
+ const query='/v8/finance/chart/'+encodeURIComponent(symbol)+'?interval=1d&period1='+epoch(start)+'&period2='+epoch(shiftDay(today,1))+'&events=splits';
+ const body=await publicData('https://query1.finance.yahoo.com'+query).catch(()=>publicData('https://query2.finance.yahoo.com'+query));
+ return body.chart?.result?.[0]??{};
+}
 export async function fetchMarket(input:MarketRequest){
- const today=marketToday(), start=shiftDay(today,-370);
+ const today=marketToday(), start=shiftDay(today,input.history==='all'?-3655:-370);
  if(input.provider==='coingecko'){
    const pro=process.env.COINGECKO_PRO_API_KEY;
    const demo=process.env.COINGECKO_DEMO_API_KEY;
@@ -28,28 +38,32 @@ export async function fetchMarket(input:MarketRequest){
    const headers:Record<string,string>={};
    if(pro)headers['x-cg-pro-api-key']=pro;
    else if(demo)headers['x-cg-demo-api-key']=demo;
-   try{
-     const data=await publicData(base+'/api/v3/coins/'+encodeURIComponent(input.symbol)+'/market_chart?vs_currency=eur&days=365&interval=daily',headers);
-     const points=cryptoPoints(data.prices??[],today);
-     if(!points.length)throw Error('No crypto prices');
-     return points;
-   }catch{return krakenHistory(input.symbol,today,start);}
+   const days=input.history==='all'&&pro?'max':'365';
+   const primary=publicData(base+'/api/v3/coins/'+encodeURIComponent(input.symbol)+'/market_chart?vs_currency=eur&days='+days+'&interval=daily',headers)
+     .then(data=>{
+       const points=cryptoPoints(data.prices??[],today);
+       if(!points.length)throw Error('No crypto prices');
+       return points;
+     }).catch(()=>krakenHistory(input.symbol,today,start)).catch(()=>[]);
+   const ticker=cryptoTickers[input.symbol];
+   const older=input.history==='all'&&ticker?yahooChart(ticker,start,today).then(chart=>yahooPoints(chart,'EUR',{},today)).catch(()=>[]):[];
+   const [recent,history]=await Promise.all([primary,older]);
+   const points=[...new Map([...history,...recent].filter(p=>p.day>=start).map(p=>[p.day,p])).values()].sort((a,b)=>a.day.localeCompare(b.day));
+   if(!points.length)throw Error('No crypto prices');
+   return points;
  }
- const fxPromise=input.currency==='EUR'?Promise.resolve({}):publicData('https://api.frankfurter.dev/v1/'+start+'..'+today+'?base=EUR').then(x=>x.rates??{});
+ const fxPromise=input.currency==='EUR'?Promise.resolve({}):publicData('https://api.frankfurter.dev/v1/'+shiftDay(start,-7)+'..'+today+'?base=EUR').then(x=>x.rates??{});
  if(input.provider==='fx'){
    const fx=await fxPromise;
-   const points=Object.keys(fx).concat(today).flatMap(day=>{
+   const points=[...new Set([...Object.keys(fx),today])].filter(day=>day>=start).flatMap(day=>{
      const rate=euroRate(fx,input.currency,day);
      return rate?[{day,price:D(1).div(rate).toFixed(),source:'Frankfurter / ECB market FX'}]:[];
    });
    if(!points.length)throw Error('No FX rates for currency');
    return points;
  }
- const epoch=(day:string)=>Date.parse(day+'T00:00:00Z')/1000;
- const query='/v8/finance/chart/'+encodeURIComponent(input.symbol)+'?interval=1d&period1='+epoch(start)+'&period2='+epoch(shiftDay(today,1))+'&events=splits';
- const chart=publicData('https://query1.finance.yahoo.com'+query).catch(()=>publicData('https://query2.finance.yahoo.com'+query));
- const [body,fx]=await Promise.all([chart,fxPromise]);
- const points=yahooPoints(body.chart?.result?.[0]??{},input.currency,fx,today);
+ const [chart,fx]=await Promise.all([yahooChart(input.symbol,start,today),fxPromise]);
+ const points=yahooPoints(chart,input.currency,fx,today);
  if(!points.length)throw Error('No convertible closing prices');
  return points;
 }

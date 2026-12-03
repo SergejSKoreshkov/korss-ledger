@@ -5,14 +5,14 @@ import type {ClientVault} from './vault-client';
 import type {state,VaultWorkspace} from './vault-workspace';
 
 type Plan={key:string;request:MarketRequest};
-export function planMarkets(data:ReturnType<typeof state>){
+export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const start=shiftDay(marketToday(),-365);
  const keys=new Set(data.holdings.filter(h=>!h.warning&&h.key!=='cash:EUR').map(h=>h.key));
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
    for(const leg of event.legs){
+     if((allHistory||event.date.slice(0,10)>=start)&&/:(revolut|cdc)$/.test(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
      if(leg.asset.startsWith('cash:'))continue;
-     if(event.date.slice(0,10)>=start&&/:(revolut|cdc)$/.test(event.account))keys.add(leg.asset);
      const currency=event.execution?.currency;
      if(currency&&leg.asset.startsWith('stock:')){
        const set=currencies.get(leg.asset)??new Set<string>();
@@ -25,7 +25,7 @@ export function planMarkets(data:ReturnType<typeof state>){
    const setting=data.assets.find(a=>a.key===key);
    if(setting?.manualPrice)continue;
    const request=resolveMarket(key,setting?.marketCurrency?[setting.marketCurrency]:[...currencies.get(key)??[]],setting?.marketSymbol);
-   if(request)plan.push({key,request});
+   if(request)plan.push({key,request:allHistory?{...request,history:'all'}:request});
    else unmapped++;
  }
  return {plan,unmapped};
@@ -33,12 +33,12 @@ export function planMarkets(data:ReturnType<typeof state>){
 type Series=NonNullable<VaultWorkspace['marketSeries']>[string];
 const same=(a:MarketRequest,b:MarketRequest)=>a.provider===b.provider&&a.symbol===b.symbol&&a.currency===b.currency;
 
-export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|null,enabled:boolean,onUpdate:()=>Promise<void>){
+export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|null,enabled:boolean,onUpdate:()=>Promise<void>,allHistory=false){
  const [report,setReport]=useState('');
  const [round,setRound]=useState(0);
  const updated=useRef(onUpdate);
  updated.current=onUpdate;
- const planned=data&&enabled?JSON.stringify(planMarkets(data)):'';
+ const planned=data&&enabled?JSON.stringify(planMarkets(data,allHistory)):'';
  useEffect(()=>{
    if(!enabled)return;
    const timer=setInterval(()=>setRound(n=>n+1),30*60_000);
@@ -52,9 +52,13 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
    async function sync(){
      const cached=await vault.read(w=>w.marketSeries??{});
      signal.throwIfAborted();
-     const needs=plan.filter(({key,request})=>{
+     const needs=plan.flatMap(({key,request})=>{
        const item=cached[key];
-       return !item||!same(item.request,request)||Date.now()-Date.parse(item.fetchedAt)>=30*60_000;
+       if(!item||!same(item.request,request))return [{key,request}];
+       if(request.history==='all'&&(!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
+       if(Date.now()-Date.parse(item.fetchedAt)<30*60_000)return [];
+       const {history:_,...recent}=request;
+       return [{key,request:recent}];
      });
      const fetched:Record<string,Series>={};let unavailable=0;
      if(needs.length)setReport('Updating market prices…');
@@ -65,7 +69,10 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
        const results=await response.json() as {points:Series['points']}[];
        for(const [index,{key,request}] of group.entries()){
          const points=results[index]?.points;
-         if(points?.length)fetched[key]={request,fetchedAt:new Date().toISOString(),points};
+         if(points?.length){
+           const fetchedAt=new Date().toISOString();
+           fetched[key]={request,fetchedAt,points,...(request.history==='all'?{historyFetchedAt:fetchedAt}:{})};
+         }
          else unavailable++;
        }
      }
@@ -79,9 +86,10 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
            if(prior&&same(prior.request,item.request)){
              if(prior.fetchedAt>item.fetchedAt)continue;
              // Keep the last good observations when a provider returns a shorter series.
+             item.historyFetchedAt??=prior.historyFetchedAt;
              const merged=new Map([...prior.points,...item.points].map(point=>[point.day,point]));
-             item.points=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-400);
-           }else item.points=item.points.slice(-400);
+             item.points=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-3700);
+           }else item.points=item.points.slice(-3700);
            w.marketSeries[key]=item;
          }
        });

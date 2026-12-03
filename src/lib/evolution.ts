@@ -22,7 +22,8 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
   const balances=new Map<string,Map<string,ReturnType<typeof D>>>();
   let cursor=0,net=D(0),unknownFlows=0;
   const history=[];
-  for(let i=0;i<days;i++){
+  const interval=Math.max(1,Math.ceil(days/3000));
+  for(let i=0;i<days;i=i===days-1?days:Math.min(i+interval,days-1)){
     const day=shiftDay(first,i);
     while(cursor<ordered.length&&ordered[cursor].day<=day){
       const {event:e,day:date}=ordered[cursor++];

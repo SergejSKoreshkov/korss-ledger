@@ -222,13 +222,16 @@ async function syncPublicFx(workspace: VaultWorkspace, events: Event[], year: nu
   return {saved, remaining: missing.length - saved, errors: errors.slice(0, 10)};
 }
 
-export function portfolioHistory(workspace: VaultWorkspace, account: string, days: number) {
+export function portfolioHistory(workspace: VaultWorkspace, account: string, range: number | 'all') {
   const today=taxDate(new Date().toISOString());
   const reported=(workspace.accountValuations??[]).filter(item=>includesInvestmentAccount(item.account,account))
     .map(item=>({account:item.account,day:item.recordedOn,amountEur:item.amountEur}));
   const end=today;
-  const first=shiftDay(end,1-days);
   const current = state(workspace, Number(end.slice(0, 4)));
+  const earliest = current.events.find(event=>includesInvestmentAccount(event.account,account)&&event.legs.length);
+  const started = [earliest ? taxDate(earliest.date) : end,...reported.map(item=>item.day),end].sort()[0];
+  const days = range==='all' ? Math.round((Date.parse(end)-Date.parse(started))/86400000)+1 : range;
+  const first=shiftDay(end,1-days);
   const ids = new Map(current.assets.map(asset => [instrumentId(asset.key, asset.provider, asset.provider === 'manual' ? null : asset.providerId), asset.key]));
   const configured = workspace.prices.flatMap(item => {
     const key = ids.get(item.instrument);

@@ -5,13 +5,16 @@ import {shiftDay,type PricePoint} from './price-history';
 export const marketRequest=z.strictObject({
  provider:z.enum(['yahoo','coingecko','fx']),
  symbol:z.string().regex(/^[A-Za-z0-9.^=-]{1,48}$/),
- currency:z.string().regex(/^[A-Z]{3}$/)
+ currency:z.string().regex(/^[A-Z]{3}$/),
+ history:z.literal('all').optional()
 });
 export type MarketRequest=z.infer<typeof marketRequest>;
 type Observation=Omit<PricePoint,'key'>;
 type FxSeries=Record<string,Record<string,number>>;
 
 export const cryptoIds:Record<string,string>={
+ BARA:'capybara-nation',CORGIAI:'corgiai',FER:'ferro',FLR:'flare-networks',GRAM:'the-open-network',
+ LION:'loaded-lions',LPT:'livepeer',PAXG:'pax-gold',TONIC:'tectonic',TRUMP:'official-trump',
  ALGO:'algorand',ARB:'arbitrum',ATOM:'cosmos',AVAX:'avalanche-2',BNB:'binancecoin',BONK:'bonk',BTC:'bitcoin',CLOUD:'sanctum-2',CRO:'crypto-com-chain',
  DOGE:'dogecoin',DOT:'polkadot',ETH:'ethereum',FLOKI:'floki',HNT:'helium',IOT:'helium-iot',JTO:'jito-governance-token',JUP:'jupiter-exchange-solana',
  LINK:'chainlink',LTC:'litecoin',MOG:'mog-coin',NEAR:'near',NOT:'notcoin',PEPE:'pepe',PNUT:'peanut-the-squirrel',POL:'polygon-ecosystem-token',

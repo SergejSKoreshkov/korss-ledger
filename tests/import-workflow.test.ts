@@ -271,3 +271,17 @@ test('market prices replace stale trade estimates and affect history without cha
  assert.equal(portfolioHistory(workspace,'',30).history.at(-1)?.day,today);
  assert.equal(portfolioHistory(workspace,'',30).growth.find(item=>item.key==='stock:UI')?.change?.percent,'27.27');
 });
+
+test('all-time history starts at the first event in the chosen account',()=>{
+ const {workspace,add}=fixture();
+ add('trading.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2020-06-11,TEST,BUY,2,45,91,EUR,1\n');
+ workspace.manual.push({id:'manual-test',account:'manual',date:'2022-05-04T12:00:00Z',kind:'TRANSFER_IN',description:'Opening holding',
+  symbol:'EUR',assetClass:'cash',quantity:'1',currency:'EUR',gross:'1',fee:'0',valueEur:'1',
+  legs:[{asset:'cash:EUR',quantity:'1'}],sourceIds:[],warnings:[],rawKind:'manual'});
+ const today=taxDate(new Date().toISOString());
+ const all=portfolioHistory(workspace,'','all').history;
+ assert.equal(all[0].day,'2020-06-11');
+ assert.equal(all.at(-1)?.day,today);
+ assert.ok(all.length>365);
+ assert.equal(portfolioHistory(workspace,'manual','all').history[0].day,'2022-05-04');
+});
