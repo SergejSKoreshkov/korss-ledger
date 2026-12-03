@@ -132,12 +132,34 @@ export function positions(events:Event[]) {
  return [...balances.values()].filter(b=>b.quantity.abs().gt('0.0000000001')).map(b=>({...b,quantity:b.quantity.toFixed(),warning:b.quantity.lt(0)?'Negative balance: missing history or a corporate action needs review.':null}));
 }
 export const defaultCategories = ['Groceries','Dining','Transport','Shopping','Subscriptions','Housing','Health','Travel','Entertainment','Collectibles','Fees','Other'];
+export const defaultCategoryMatches:Record<string,string[]> = {
+ Groceries:['rimi','lidl','maxima','grocery','aldi','elvi','top','mego'],
+ Dining:['wolt','bolt food','kfc','restaurant','restorāns','cafe','pizza','hacapur'],
+ Transport:['bolt','yandex','circle k','circlek','neste','dus','csdd','rīgas satiksme','mobilly'],
+ Subscriptions:['spotify','netflix','youtube','apple com','google'],
+ Health:['pharma','aptieka','drogas'],
+ Collectibles:['crypto com'],
+ Fees:['commission fee','bank fee','komisijas maksa','konta apkalpošanas maksa']
+};
+
+export function categoryMatchText(value:string) {
+ return value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+}
+
+const defaultMatchers = Object.entries(defaultCategoryMatches).flatMap(([category,aliases])=>
+ aliases.map(alias=>({category,match:' '+categoryMatchText(alias)+' '}))
+);
+
 export function categorize(description:string,rules:{contains:string;category:string}[]) {
- const normalized=description.toLowerCase();
- const custom=rules.reduce<(typeof rules)[number]|undefined>((best,rule)=>normalized.includes(rule.contains.toLowerCase())&&(!best||rule.contains.length>best.contains.length)?rule:best,undefined);
- if(custom)return custom.category;
- const defaults: [RegExp,string][]=[[/rimi|lidl|maxima|grocery|\baldi\b|\belvi\b|\btop!|\bmego\b/i,'Groceries'],[/wolt|bolt food/i,'Dining'],[/bolt|yandex|circle k|neste|\bdus\b|csdd/i,'Transport'],[/spotify|netflix|youtube|apple\.com|google/i,'Subscriptions'],[/\bkfc\b|restaurant|caf[eé]|pizza|hacapur|wolt|bolt food/i,'Dining'],[/pharma|aptieka|drogas/i,'Health'],[/crypto\.com/i,'Collectibles']];
- return defaults.find(([pattern])=>pattern.test(description))?.[1]||'Other';
+ const normalized=categoryMatchText(description);
+ let best:{category:string;match:string}|undefined;
+ for(const rule of rules){
+  const match=categoryMatchText(rule.contains);
+  if(match&&normalized.includes(match)&&(!best||match.length>best.match.length))best={category:rule.category,match};
+ }
+ if(best)return best.category;
+ const phrase=' '+normalized+' ';
+ return defaultMatchers.find(item=>phrase.includes(item.match))?.category ?? 'Other';
 }
 export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:{contains:string;category:string}[]) {
  const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>({eventId:e.id,date:taxDate(e.date),description:e.description,category:overrides[e.id]||categorize(e.description,rules),amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null}));

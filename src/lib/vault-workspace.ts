@@ -4,7 +4,8 @@ import {calculateYear, defaultCategories, expenseSummary, positions} from './eng
 import {D, taxDate} from './money';
 import {reviewGroups} from './review-groups';
 import type {PricePoint} from './price-history';
-import {normalize} from './normalize';
+import {bankAccountKey, normalize} from './normalize';
+import type {BankBalance} from './bank-import';
 import {hash, parseStatement} from './parser';
 import {decodeKey, encodeKey} from './vault-crypto';
 import type {AccountPolicy, Event, Format, FxValue, ReviewValue, SourceRow} from './types';
@@ -79,13 +80,91 @@ export function encodeStatement(bytes: Uint8Array) {
   return blocks.join('');
 }
 
+function balancesIn(value:unknown):BankBalance[] {
+  return Array.isArray(value)?value.filter((item):item is BankBalance=>
+    item && typeof item.account==='string' && typeof item.currency==='string' &&
+    typeof item.date==='string' && typeof item.amount==='string' &&
+    (item.position==='opening'||item.position==='closing')):[];
+}
+
+function bankReference(row:SourceRow) {
+  const item=row.data;
+  if (!row.format.startsWith('bank-')||!item.Account||!item.Reference) return null;
+  return JSON.stringify([row.scope,item.Account,item.Reference,item.Date,item.Amount,item.Currency]);
+}
+
+function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:string) {
+  const match=number?workspace.vidLinks?.[hash(number)]:undefined;
+  return match && workspace.accounts.some(account=>account.account===match) ? match : bankAccountKey(scope,number);
+}
+
+function bankSnapshots(workspace:VaultWorkspace) {
+  const snapshots=new Map<string,BankBalance & {ledgerAccount:string}>();
+  for (const batch of workspace.imports) {
+    if(batch.status!=='committed')continue;
+    for(const entry of balancesIn(batch.preview.bankBalances)){
+      const ledgerAccount=trackedBankAccount(workspace,batch.scope,entry.account);
+      const key=ledgerAccount+'|'+entry.currency;
+      const previous=snapshots.get(key);
+      if(!previous||entry.date>previous.date||entry.date===previous.date&&entry.position==='closing'){
+        snapshots.set(key,{...entry,ledgerAccount});
+      }
+    }
+  }
+  return [...snapshots.values()];
+}
+
+function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValue>) {
+  const funding=new Map<string,Event[]>();
+  for(const event of events){
+    const provider=event.account.endsWith(':revolut')?'revolut':event.account.endsWith(':cdc')?'cdc':null;
+    if(!provider||!['DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
+    const leg=event.legs.find(item=>item.asset==='cash:'+event.currency);
+    if(!leg)continue;
+    const key=[provider,event.currency,D(leg.quantity).neg().toFixed()].join('|');
+    const group=funding.get(key)??[];
+    group.push(event);
+    funding.set(key,group);
+  }
+  const matches=new Map<string,Event[]>();
+  for(const event of events){
+    if(event.rawKind!=='bank-swedbank'||!['EXPENSE','INCOME','INTERNAL'].includes(event.kind)||reviews[event.id]?.kind)continue;
+    const provider=/\brevolut\b/i.test(event.description)?'revolut':/\bcrypto\.com\b/i.test(event.description)?'cdc':null;
+    if(!provider)continue;
+    const key=[provider,event.currency,event.legs[0]?.quantity].join('|');
+    const day=Date.parse(taxDate(event.date));
+    const candidates=(funding.get(key)??[]).filter(item=>item.account!==event.account&&Math.abs(Date.parse(taxDate(item.date))-day)<=2*86_400_000);
+    if(candidates.length!==1)continue;
+    const linked=matches.get(candidates[0].id)??[];
+    linked.push(event);
+    matches.set(candidates[0].id,linked);
+  }
+  for(const events of matches.values())if(events.length===1)events[0].kind='INTERNAL';
+}
+
 function readImport(batch: ImportBatch) {
   return identifyRows(parseStatement(batch.filename, decodeKey(batch.raw), batch.scope).rows);
 }
 
 export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[]) {
   const sha256 = hash(bytes);
-  const parsed = parseStatement(filename, bytes, scope);
+  let parsed = parseStatement(filename, bytes, scope);
+  if (parsed.format.startsWith('bank-')) {
+    const accounts = new Set([...parsed.rows.map(row=>row.data.Account),...balancesIn(parsed.summary.bankBalances).map(balance=>balance.account)].filter(Boolean));
+    if(accounts.size===1){
+      const id=[...accounts][0];
+      const scopes=new Set([
+        ...workspace.rows.filter(row=>row.format.startsWith('bank-')&&row.data.Account===id).map(row=>row.scope),
+        ...workspace.imports.filter(batch=>batch.status==='committed'||selection.includes(batch.id))
+          .filter(batch=>balancesIn(batch.preview.bankBalances).some(balance=>balance.account===id)||
+            batch.format.startsWith('bank-')&&Array.isArray(batch.preview.sample)&&batch.preview.sample.some(row=>row?.Account===id)).map(batch=>batch.scope)
+      ]);
+      if(scopes.size===1&&!scopes.has(scope)){
+        scope=[...scopes][0];
+        parsed=parseStatement(filename,bytes,scope);
+      }
+    }
+  }
   const {format} = parsed;
   const rows = identifyRows(parsed.rows);
   const summary = {...parsed.summary, detected: discover(normalize(parsed.rows)), warnings: parsed.warnings, sample: parsed.rows.slice(0, 5).map(r => r.data), format};
@@ -101,7 +180,25 @@ export function previewImport(workspace: VaultWorkspace, filename: string, bytes
       for (const {key} of readImport(candidate)) known.add(key);
     }
   }
-  const duplicates = rows.filter(({key}) => known.has(key)).length;
+  const references = new Map<string,Set<Format>>();
+  const track = (row:SourceRow)=>{
+    const reference=bankReference(row);
+    if(!reference)return;
+    const formats=references.get(reference)??new Set<Format>();
+    formats.add(row.format);
+    references.set(reference,formats);
+  };
+  if(format.startsWith('bank-')){
+    workspace.rows.forEach(track);
+    for(const candidate of workspace.imports)if(candidate.status==='preview'&&selection.includes(candidate.id)&&candidate.format.startsWith('bank-')){
+      for(const {row} of readImport(candidate))track(row);
+    }
+  }
+  const duplicates = rows.filter(({key,row}) => {
+    const reference=bankReference(row);
+    const alternatives=reference?references.get(reference):undefined;
+    return known.has(key)||!!alternatives&&[...alternatives].some(other=>other!==format&&(other==='bank-swedbank'||format==='bank-swedbank'));
+  }).length;
   return {id: batch.id, status: batch.status, duplicate: batch.status === 'committed' || selection.includes(batch.id), preview: {...summary, added: rows.length - duplicates, duplicates}};
 }
 
@@ -111,10 +208,15 @@ export function rebuildRows(workspace: VaultWorkspace) {
   const identities = new Map(workspace.identities.map(row => [row.key, row.fingerprint]));
   const reserved = new Set(identities.values());
   const unique = new Set<string>();
+  const seenBankReferences=new Map<string,Format>();
   workspace.rows = [];
   for (const batch of batches) {
     for (const {key, row} of readImport(batch)) {
       if (unique.has(key)) continue;
+      const reference=bankReference(row);
+      const prior=reference?seenBankReferences.get(reference):undefined;
+      if(prior&&prior!==row.format&&(prior==='bank-swedbank'||row.format==='bank-swedbank'))continue;
+      if(reference&&!prior)seenBankReferences.set(reference,row.format);
       unique.add(key);
       const fingerprint = identities.get(key) ?? (reserved.has(row.fingerprint) ? hash('overlap|' + key) : row.fingerprint);
       if (!identities.has(key)) {
@@ -125,7 +227,7 @@ export function rebuildRows(workspace: VaultWorkspace) {
     }
   }
   const catalog = discover(normalize(workspace.rows));
-  for (const account of catalog.accounts) if (!workspace.accounts.some(item => item.account === account)) workspace.accounts.push(defaultAccount(account));
+  for (const account of new Set([...catalog.accounts,...bankSnapshots(workspace).map(item=>item.ledgerAccount)])) if (!workspace.accounts.some(item => item.account === account)) workspace.accounts.push(defaultAccount(account));
   for (const key of catalog.assets) if (!workspace.assets.some(item => item.key === key)) workspace.assets.push(defaultAsset(key));
   return workspace.rows.length;
 }
@@ -163,6 +265,11 @@ export function registryAccounts(workspace: VaultWorkspace, events: Event[]) {
     set.add(ledgerAccount);
     matches.set(row.data.Account,set);
   }
+  for (const bank of bankSnapshots(workspace)) {
+    const candidates=matches.get(bank.account)??new Set<string>();
+    candidates.add(bank.ledgerAccount);
+    matches.set(bank.account,candidates);
+  }
   for (const batch of workspace.imports) {
     if (batch.format!=='eds-accounts'||batch.status!=='committed'||!Array.isArray(batch.preview.accounts)) continue;
     for (const item of batch.preview.accounts) {
@@ -197,13 +304,24 @@ export function state(workspace: VaultWorkspace, year: number) {
   const reviewMap = Object.fromEntries(reviews.map(item => [item.eventId, item]));
   const verifiedFx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
   const events = [...normalize(rows, reviewMap), ...workspace.manual].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
+    trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
+  for(const event of events){const target=bankTargets.get(event.id);if(target)event.account=target;}
+  reconcileBrokerFunding(events,reviewMap);
   for (const event of events) {
-    if (event.valueEur!==null || !['EXPENSE','REFUND'].includes(event.kind)) continue;
+    if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
     const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
     if (rate && D(rate).gt(0)) event.valueEur = D(event.gross).div(rate).toFixed();
   }
   const catalog = discover(events);
-  const accounts = [...workspace.accounts, ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
+  const activeAccounts=new Set(catalog.accounts);
+  const absorbed=new Set<string>();
+  for(const row of rows){
+    if(!row.format.startsWith('bank-')||!row.data.Account)continue;
+    const original=bankAccountKey(row.scope,row.data.Account);
+    if(bankTargets.get(row.fingerprint)!==original&&!activeAccounts.has(original))absorbed.add(original);
+  }
+  const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
   const referencePrices = statementPrices(events, rates);
   const latestReferences = new Map<string,PricePoint>();
@@ -211,7 +329,20 @@ export function state(workspace: VaultWorkspace, year: number) {
     const prior = latestReferences.get(point.key);
     if (!prior || point.day>=prior.day) latestReferences.set(point.key,point);
   }
-  const holdings = positions(events).map(position => {
+  const bankBalances=bankSnapshots(workspace);
+  const positionMap=new Map(positions(events).map(position=>[position.account+'|'+position.key,position]));
+  for(const balance of bankBalances){
+    const account=balance.ledgerAccount,key='cash:'+balance.currency;
+    let quantity=D(balance.amount);
+    for(const event of events){
+      if(event.account!==account)continue;
+      const day=taxDate(event.date);
+      if(day<balance.date||day===balance.date&&balance.position==='closing')continue;
+      for(const leg of event.legs)if(leg.asset===key)quantity=quantity.plus(leg.quantity);
+    }
+    positionMap.set(account+'|'+key,{account,key,quantity:quantity.toFixed(),warning:null});
+  }
+  const holdings = [...positionMap.values()].map(position => {
     const setting = assets.find(item => item.key === position.key);
     const quote = workspace.quotes.find(item => item.assetKey === position.key);
     const eurCash = position.key === 'cash:EUR';
@@ -234,9 +365,10 @@ export function state(workspace: VaultWorkspace, year: number) {
   const spendingCategories = [...new Set([...defaultCategories,...(workspace.spendingCategories??[]),...workspace.rules.map(rule=>rule.category),...workspace.categories.map(item=>item.category)])];
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
+  const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, statementAccounts, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: holdings.reduce((sum, h) => sum.plus(h.value || 0), D(0)).toFixed(2)}
   };

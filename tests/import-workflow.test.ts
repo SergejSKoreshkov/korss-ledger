@@ -83,3 +83,53 @@ test('uses dated statement prices for shares and preserves manual precedence',()
   assert.equal(holding().price,'52');
   assert.equal(holding().estimated,false);
 });
+
+test('imports Swedbank movements into the matching VID account and reconciles the portfolio balance',async()=>{
+  const {workspace,api,add}=fixture();
+  const iban='LV00TEST1234';
+  const generic='Date,Description,Amount,Currency,Account,Reference\n2026-01-03,Rimi store,-10,EUR,'+iban+',11\n';
+  add('already-imported.csv',generic);
+  add('vid.xml','<BankAccounts><AccountRecordResponseListStructure><AccountRecord><Institution><Name>Test Bank</Name></Institution><AccountNumber>'+iban+'</AccountNumber></AccountRecord></AccountRecordResponseListStructure></BankAccounts>');
+  const swedbank=[
+    'Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;Refernces numurs;Dokumenta numurs;',
+    iban+';10;01.01.2026;;Sākuma atlikums;100,00;EUR;K;;AS;;;',
+    iban+';20;03.01.2026;RIMI;Pirkums;10,00;EUR;D;11;CTX;;;',
+    iban+';20;04.01.2026;;Pārskaitījums starp saviem kontiem;20,00;EUR;D;11;INB;;;',
+    iban+';20;05.01.2026;Test payer;Ienākumi;5,00;EUR;K;12;INB;;;',
+    iban+';82;05.01.2026;;Debeta apgrozījums;30,00;EUR;D;;K2;;;',
+    iban+';82;05.01.2026;;Kredīta apgrozījums;5,00;EUR;K;;K2;;;',
+    iban+';86;05.01.2026;;Beigu atlikums;75,00;EUR;K;;LS;;;'
+  ].join('\n');
+  const preview=previewImport(workspace,'original.csv',bytes(swedbank),'another-label',[]);
+  assert.equal(preview.preview.added,2);
+  assert.equal(preview.preview.duplicates,1);
+  assert.deepEqual(preview.preview.warnings,[]);
+  commitImport(workspace,[preview.id]);
+  let current=state(workspace,2026);
+  assert.equal(current.accounts.length,1);
+  assert.equal(current.vidAccounts[0].account,current.accounts[0].account);
+  assert.equal(current.events.length,3);
+  assert.equal(current.events.filter(item=>item.kind==='INTERNAL').length,1);
+  assert.equal(current.statistics.portfolioValue,'75.00');
+  assert.equal(current.expenses.total,'10.00');
+  add('after-statement.csv','Date,Description,Amount,Currency,Account,Reference\n2026-01-06,Alternate Mart,-4,EUR,'+iban+',13\n');
+  await api('categories/create',{name:'Food at home'});
+  await api('categories/rule',{contains:'RÍMI\nAlternate-Mart',category:'Food at home'});
+  current=state(workspace,2026);
+  assert.equal(current.statistics.portfolioValue,'71.00');
+  assert.deepEqual(current.expenses.rows.map(item=>item.category),['Food at home','Food at home']);
+});
+
+test('excludes a uniquely matched bank-to-broker payment from spending',()=>{
+  const {workspace,add}=fixture();
+  add('trading.csv','Date,Type,Ticker,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-03,CASH TOP-UP,,,,15,EUR,1\n');
+  add('swed.csv',[
+    'Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;',
+    'LV00TEST1234;20;03.01.2026;Revolut;Card payment;15,00;EUR;D;991;CTX;',
+    'LV00TEST1234;20;04.01.2026;Revolut;Card payment;25,00;EUR;D;992;CTX;'
+  ].join('\n'));
+  const current=state(workspace,2026);
+  assert.equal(current.events.filter(item=>item.kind==='DEPOSIT').length,1);
+  assert.equal(current.events.filter(item=>item.kind==='INTERNAL').length,1);
+  assert.equal(current.expenses.total,'25.00');
+});

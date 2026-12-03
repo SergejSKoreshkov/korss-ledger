@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {csv} from './csv';
+import {categoryMatchText} from './engine';
 import {evolution, priceGrowth} from './evolution';
 import {taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
@@ -110,10 +111,16 @@ export function workspaceActions(vault: ClientVault) {
         if (state(workspace,year).spendingCategories.some(category=>category.toLowerCase()===name.toLowerCase())) throw Error('This category already exists.');
         workspace.spendingCategories = [...(workspace.spendingCategories??[]),name];
       } else if (path === 'categories/rule') {
-        const {contains, category} = z.object({contains:z.string().trim().min(2).max(100),category:z.string().trim().min(1).max(60)}).parse(input);
-        const match = contains.toLowerCase();
-        const prior = workspace.rules.find(item=>item.contains===match);
-        replaceRecord(workspace.rules,item=>item.contains===match,{id:prior?.id??crypto.randomUUID(),contains:match,category});
+        const {contains, category} = z.object({contains:z.string().trim().min(2).max(3000),category:z.string().trim().min(1).max(60)}).parse(input);
+        const aliases = [...new Set(contains.split(/\r?\n/).map(line=>line.trim()).filter(Boolean))];
+        if (!aliases.length || aliases.length>30 || aliases.some(alias=>alias.length>100||categoryMatchText(alias).length<2)) {
+          throw Error('Enter up to 30 matching names, one per line, with 2 to 100 characters each.');
+        }
+        for (const alias of aliases) {
+          const match=categoryMatchText(alias);
+          const prior=workspace.rules.find(item=>categoryMatchText(item.contains)===match);
+          replaceRecord(workspace.rules,item=>categoryMatchText(item.contains)===match,{id:prior?.id??crypto.randomUUID(),contains:alias,category});
+        }
       } else if (path.startsWith('categories/rule/') && method==='DELETE') {
         workspace.rules = workspace.rules.filter(item=>item.id!==path.slice('categories/rule/'.length));
       } else if (path === 'bank/classify') {

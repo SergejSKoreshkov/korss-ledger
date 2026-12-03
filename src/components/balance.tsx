@@ -3,7 +3,6 @@ import {useState} from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type {state} from '@/lib/vault-workspace';
 import {accountName} from '@/lib/catalog';
-import {defaultCategories} from '@/lib/engine';
 import {taxDate} from '@/lib/money';
 type Data=Awaited<ReturnType<typeof state>>;
 export const euro=(n:number)=>n.toLocaleString('en-IE',{style:'currency',currency:'EUR'});
@@ -46,7 +45,7 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     <div className="sheet-tabs">{[['Balance','overview'],['Operations','transactions'],['Portfolio','assets'],['Taxes','taxes']].map(([label,id])=><button key={id} aria-current={id==='overview'?'page':undefined} onClick={()=>navigate(id)}>{label}</button>)}</div>
     <section className="quick-log">
       <div className="balance-title"><h2>Add an expense</h2><button onClick={()=>entry('Income',selected)}><Plus size={15}/> Income</button></div>
-      <div className="quick-categories">{defaultCategories.map((category,i)=><button key={category} onClick={()=>entry('Expense',selected,category)}><i style={{background:hues[i%hues.length]}}/>{category}</button>)}</div>
+      <div className="quick-categories">{data.spendingCategories.map((category,i)=><button key={category} onClick={()=>entry('Expense',selected,category)}><i style={{background:hues[i%hues.length]}}/>{category}</button>)}</div>
     </section>
     <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · Current priced balance</small><h2>{priced.length?euro(total):'—'}</h2><small>{activeHoldings.length-priced.length} unpriced positions</small>
     <svg viewBox="0 0 400 62" className="flow-line" role="img" aria-label="Cumulative recorded net cash flow this month"><polyline points={points} fill="none" stroke="#8a6cbc" strokeWidth="2" strokeLinejoin="round"/></svg>

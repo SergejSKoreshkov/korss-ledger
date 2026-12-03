@@ -6,10 +6,14 @@ function base(row: SourceRow): Event {
  const r=row.data; const stock=row.format.startsWith('revolut');
  return {id:row.fingerprint,account:`${row.scope}:${stock?'revolut':row.format==='cdc-card'?'cdc-card':'cdc'}`,date:dateText(r['Timestamp (UTC)']||r.Date||r['Date sold']),kind:'OTHER',description:r['Transaction Description']||r.Type||r['Security name']||'',symbol:alias(r.Ticker||r.Symbol||r.Currency||''),assetClass:stock?'stock':'crypto',quantity:'0',currency:r.Currency||'EUR',gross:'0',fee:'0',valueEur:null,legs:[],sourceIds:[row.fingerprint],warnings:[],rawKind:r['Transaction Kind']||r.Type||''};
 }
+export function bankAccountKey(scope:string, account:string) {
+ return account ? scope+':bank-'+account.slice(-4)+'-'+hash(account).slice(0,8) : scope+':bank';
+}
+
 function bankEvent(row: SourceRow): Event {
  const item=row.data;
  const amount=D(item.Amount);
- const account=item.Account ? row.scope+':bank-'+item.Account.slice(-4)+'-'+hash(item.Account).slice(0,8) : row.scope+':bank';
+ const account=bankAccountKey(row.scope,item.Account);
  const kind = item.Kind==='transfer' ? 'INTERNAL' : item.Kind==='refund' ? 'REFUND' : amount.lt(0) ? 'EXPENSE' : 'INCOME';
  return {id:row.fingerprint,account,date:dateText(item.Date),kind,description:item.Description,symbol:item.Currency,
   assetClass:'cash',currency:item.Currency,gross:amount.abs().toFixed(),quantity:amount.abs().toFixed(),fee:'0',

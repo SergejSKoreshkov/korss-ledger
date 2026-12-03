@@ -1,6 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {accountName} from '@/lib/catalog';
+import {defaultCategoryMatches} from '@/lib/engine';
 import type {state} from '@/lib/vault-workspace';
 import {tint} from './balance';
 type Data=Awaited<ReturnType<typeof state>>;
@@ -34,9 +35,9 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
     <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button></form>
 }
 export function Accounts({data,save,openImports}:{data:Data;save:Save;openImports:()=>void}){
-  return <><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. Bank account totals reflect imported movements. Include earlier history to see the full running balance.</p>
+  return <><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
     {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
-      <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/></label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
+      <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/>{data.statementAccounts.filter(item=>item.account===a.account).map(item=><small key={item.currency}>Swedbank {item.position} balance · {item.currency} · {item.date}</small>)}</label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
     {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>
     <section className="panel">
       <div className="panel-title"><h2>VID account register</h2><button onClick={openImports}>Import VID account list</button></div>
@@ -72,10 +73,11 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
       const form=event.currentTarget;
       if(await save('categories/rule',Object.fromEntries(new FormData(form))))form.reset();
     }}>
-      <label>Description contains<input name="contains" required minLength={2} maxLength={100}/></label>
+      <label>Matching names, one per line<textarea name="contains" required minLength={2} maxLength={3000} placeholder={'Merchant name\nAlternate statement label'}/></label>
       <label>Category<select name="category" aria-label="Category for description rule">{data.spendingCategories.map(category=><option key={category}>{category}</option>)}</select></label>
-      <button>Save rule</button>
+      <button>Save matching names</button>
     </form>
+    <details><summary>Built-in matching names</summary><dl>{data.spendingCategories.map(category=><div key={category}><dt>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>
     {data.rules.map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
       event.preventDefault();
       void save('categories/rule',{contains:rule.contains,...Object.fromEntries(new FormData(event.currentTarget))});

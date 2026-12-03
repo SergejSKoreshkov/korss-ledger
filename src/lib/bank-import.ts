@@ -97,3 +97,62 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
     });
   });
 }
+
+export type BankBalance = {account:string;currency:string;date:string;amount:string;position:'opening'|'closing'};
+
+export function swedbankCsv(columns:string[][]) {
+  const [header,...entries] = columns;
+  const keys = header.map(field=>field.trim().toLowerCase());
+  const required = ['klienta konts','ieraksta tips','datums','saņēmējs/maksātājs','informācija saņēmējam','summa','valūta','debets/kredīts','arhīva kods','maksājuma veids'];
+  if (!required.every(key=>keys.includes(key))) return null;
+  const transactions:{data:Row;line:number}[] = [];
+  const bankBalances:BankBalance[] = [];
+  const totals = new Map<string,{debit:string;credit:string;opening?:string;closing?:string}>();
+  const turnover:{key:string;amount:string;direction:string}[] = [];
+  const ignored = new Set<string>();
+  for (const [index,entry] of entries.entries()) {
+    if (entry.length!==keys.length && !(keys.at(-1)==='' && entry.length===keys.length-1)) {
+      throw Error('Swedbank CSV row '+(index+2)+' does not match the header.');
+    }
+    const get = (key:string)=>entry[keys.indexOf(key)]?.trim()??'';
+    const type = get('ieraksta tips');
+    if (!['10','20','82','86'].includes(type)) {
+      ignored.add(type || 'blank');
+      continue;
+    }
+    const direction = get('debets/kredīts').toUpperCase();
+    if (direction!=='D' && direction!=='K') throw Error('Swedbank CSV row '+(index+2)+' has an unknown debit or credit indicator.');
+    const amount = get('summa');
+    if (!/^\d+(?:[,.]\d+)?$/.test(amount.replace(/\s/g,''))) throw Error('Swedbank CSV row '+(index+2)+' has an invalid amount.');
+    const party = get('saņēmējs/maksātājs');
+    const memo = get('informācija saņēmējam');
+    const code = get('maksājuma veids');
+    const kind = /\bstarp saviem kontiem\b|\bbetween my own accounts\b/i.test(memo) ? 'transfer'
+      : direction==='K' && /(?:pirkuma|kartes maksājuma) atmaksa|\b(?:card|purchase) refund\b/i.test(memo) ? 'refund' : '';
+    const data = bankRow(get('datums'), (direction==='D'?'-':'')+amount, get('valūta'),
+      [...new Set([party,memo].filter(Boolean))].join(' · '), get('klienta konts'),
+      get('arhīva kods') || get('references numurs') || get('refernces numurs'), kind);
+    if (!data.Account) throw Error('Swedbank CSV row '+(index+2)+' has no account identifier.');
+    const key = data.Account+'|'+data.Currency;
+    const total = totals.get(key)??{debit:'0',credit:'0'};
+    totals.set(key,total);
+    if (type==='20') {
+      const field = direction==='D'?'debit':'credit';
+      total[field] = D(total[field]).plus(data.Amount).toFixed();
+      transactions.push({line:index+2,data:{...data,Counterparty:party,PaymentType:code,DocumentNumber:get('dokumenta numurs')}});
+    } else if (type==='82') {
+      turnover.push({key,amount:data.Amount,direction});
+    } else {
+      const position = type==='10'?'opening':'closing';
+      total[position] = data.Amount;
+      bankBalances.push({account:data.Account,currency:data.Currency,date:data.Date,amount:data.Amount,position});
+    }
+  }
+  const warnings:string[] = [];
+  if (ignored.size) warnings.push('Skipped unsupported Swedbank record types: '+[...ignored].join(', ')+'.');
+  if (turnover.some(row=>!D(totals.get(row.key)?.[row.direction==='D'?'debit':'credit']??0).equals(row.amount)) ||
+      [...totals.values()].some(total=>total.opening!==undefined&&total.closing!==undefined&&!D(total.opening).plus(total.debit).plus(total.credit).equals(total.closing))) {
+    warnings.push('Swedbank statement totals do not reconcile. Check the original file before relying on its balance.');
+  }
+  return {transactions,bankBalances,warnings};
+}
