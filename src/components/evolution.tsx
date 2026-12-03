@@ -39,7 +39,7 @@ export function Evolution({vault,data,account,edit}:{vault:ClientVault;data:Retu
     <p>{account?'Selected account':'Revolut brokerage and Crypto.com wallet accounts'} · EUR</p>
     {error&&<p role="alert">{error}</p>}
     {!result&&!error&&<p>Loading price history…</p>}
-    {result&&<><div className="evolution-key"><span>● Priced market value</span><span>● Recorded net contributions</span></div>
+    {result&&<><div className="evolution-key"><span>● Value at available dated prices</span><span>● Recorded net contributions</span></div>
     <svg viewBox="0 0 600 170" role="img" aria-label="Portfolio market value and cumulative recorded deposits less withdrawals">
       {[14,50,86,122,159].map(h=><line key={h} x1="0" x2="600" y1={h} y2={h} stroke="var(--border)"/>)}
       <path d={deposits} fill="none" stroke="#9e79c2" strokeWidth="2" vectorEffect="non-scaling-stroke"/>
@@ -47,8 +47,8 @@ export function Evolution({vault,data,account,edit}:{vault:ClientVault;data:Retu
       {active&&<line x1={x(history.indexOf(active))} x2={x(history.indexOf(active))} y1="14" y2="159" stroke="#a3a9b5" strokeDasharray="3 4"/>}
     </svg>
     {!!history.length&&<input type="range" aria-label="Inspect chart date" min="0" max={history.length-1} value={active?history.indexOf(active):0} onChange={e=>select(history[Number(e.target.value)].day)}/>}
-    {active&&<p>{active.day} · Market value {active.value===null?'unavailable':euro(Number(active.value))} · Net contributions {euro(Number(active.contributions))}{active.missing?(' · '+active.missing+' unavailable positions'):''}</p>}
-    <small>Values are partial when positions lack usable prices or have negative balances. Contributions count recorded cash deposits less withdrawals.{history.at(-1)?.unknownFlows?' Some transfers or amounts lack a usable value.':''}</small>
+    {active&&<p>{active.day} · Estimated value {active.value===null?'unavailable':euro(Number(active.value))} · Net contributions {euro(Number(active.contributions))}{active.missing?(' · '+active.missing+' unavailable positions'):''}</p>}
+    <small>Dated trade prices can be used as estimates. Values are partial when positions lack usable prices or have negative balances. Contributions count recorded cash deposits less withdrawals.{history.at(-1)?.unknownFlows?' Some transfers or amounts lack a usable value.':''}</small>
     {!portfolio&&<p>Add dated asset prices to chart market value.</p>}
     <h3>Asset price growth</h3><div className="table-wrap"><table><thead><tr><th>Instrument</th><th>EUR price change</th><th>Observed dates</th></tr></thead><tbody>
       {result.growth.map(row=><tr key={row.key}><td><button onClick={()=>edit(row.key)}>{row.key}</button></td><td>{row.change?row.change.percent+'%':'—'}</td><td>{row.change?row.change.start+' to '+row.change.end:'Needs two dated prices'}</td></tr>)}

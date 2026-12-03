@@ -4,6 +4,7 @@ import {evolution, priceGrowth} from './evolution';
 import {taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
 import {exportDk} from './vid';
+import {reviewGroups} from './review-groups';
 import type {Event} from './types';
 import type {ClientVault} from './vault-client';
 import {commitImport, defaultAccount, defaultAsset, deleteImport, record, replaceRecord, state, type VaultWorkspace} from './vault-workspace';
@@ -76,6 +77,21 @@ export function workspaceActions(vault: ClientVault) {
         workspace.manual = workspace.manual.filter(item => !removed.has(item.id));
         workspace.categories = workspace.categories.filter(item => !removed.has(item.eventId));
         record(workspace, 'daily.delete', {id, group: entry.group ?? null});
+      } else if (path === 'account/vid') {
+        const {id, account} = z.object({id: z.string().regex(/^[a-f0-9]{64}$/), account: accountName}).parse(input);
+        const current = state(workspace, year);
+        if (!current.vidAccounts.some(item => item.id === id) || !current.accounts.some(item => item.account === account)) throw Error('Choose an imported VID record and a tracked account.');
+        workspace.vidLinks = {...workspace.vidLinks, [id]:account};
+      } else if (path === 'review/group') {
+        const data = z.object({key:z.string().max(1000), count:z.number().int().positive(), treatment:z.enum(['income','exempt','rebate']), note:z.string().trim().min(5).max(2000)}).parse(input);
+        const group = reviewGroups(state(workspace, year).events, year).find(item=>item.key===data.key);
+        if (!group?.bulk || group.items.length!==data.count) throw Error('This review group changed. Reload it and check the matching records.');
+        if (group.kind!=='CASHBACK' && data.treatment==='rebate') throw Error('This treatment does not apply to the selected records.');
+        const updatedAt = new Date().toISOString();
+        const reviews = new Map(workspace.reviews.map(item=>[item.eventId,item]));
+        for (const {eventId} of group.items) reviews.set(eventId,{...reviews.get(eventId),eventId,treatment:data.treatment,note:data.note,updatedAt});
+        workspace.reviews = [...reviews.values()];
+        record(workspace, 'review.group', {key:data.key,count:data.count,year,treatment:data.treatment,note:data.note});
       } else if (path === 'review') {
         const data = z.object({eventId: z.string(), kind: z.enum(['BUY','SELL','SWAP','REWARD','CASHBACK','DIVIDEND','FEE','DEPOSIT','WITHDRAWAL','TRANSFER_IN','TRANSFER_OUT','INTERNAL','EXPENSE','REFUND','CORPORATE','OTHER']).optional(), basisEur: decimal.nullable().optional(), receivedAt: z.iso.date().nullable().optional(), treatment: z.enum(['unresolved','income','exempt','rebate','zero-basis','reviewed']).optional(), note: z.string().min(5).max(2000)}).parse(input);
         const previous = workspace.reviews.find(item => item.eventId === data.eventId);
@@ -89,6 +105,24 @@ export function workspaceActions(vault: ClientVault) {
           const prior = workspace.rules.find(item => item.contains === match);
           replaceRecord(workspace.rules, item => item.contains === match, {id: prior?.id ?? crypto.randomUUID(), contains: match, category});
         }
+      } else if (path === 'categories/create') {
+        const {name} = z.object({name:z.string().trim().min(1).max(60)}).parse(input);
+        if (state(workspace,year).spendingCategories.some(category=>category.toLowerCase()===name.toLowerCase())) throw Error('This category already exists.');
+        workspace.spendingCategories = [...(workspace.spendingCategories??[]),name];
+      } else if (path === 'categories/rule') {
+        const {contains, category} = z.object({contains:z.string().trim().min(2).max(100),category:z.string().trim().min(1).max(60)}).parse(input);
+        const match = contains.toLowerCase();
+        const prior = workspace.rules.find(item=>item.contains===match);
+        replaceRecord(workspace.rules,item=>item.contains===match,{id:prior?.id??crypto.randomUUID(),contains:match,category});
+      } else if (path.startsWith('categories/rule/') && method==='DELETE') {
+        workspace.rules = workspace.rules.filter(item=>item.id!==path.slice('categories/rule/'.length));
+      } else if (path === 'bank/classify') {
+        const {eventId,kind} = z.object({eventId:z.string(),kind:z.enum(['EXPENSE','INCOME','INTERNAL','REFUND'])}).parse(input);
+        const event = state(workspace,year).events.find(item=>item.id===eventId&&item.rawKind.startsWith('bank-'));
+        const signed = event?.legs[0]?.quantity;
+        if (!signed || kind==='EXPENSE' && !signed.startsWith('-') || ['INCOME','REFUND'].includes(kind) && signed.startsWith('-')) throw Error('Choose a transaction type that matches the amount sign.');
+        const old = workspace.reviews.find(item=>item.eventId===eventId);
+        replaceRecord(workspace.reviews,item=>item.eventId===eventId,{...old,eventId,kind,note:old?.note??'Bank transaction classification',updatedAt:new Date().toISOString()});
       } else if (path === 'settings') {
         const data = z.object({personalCode: z.string().regex(/^(\d{11})?$/), name: z.string().max(120), email: z.string().max(120), phone: z.string().max(30), costMethod: z.enum(['FIFO','AVERAGE']), costMethodSince: z.number().int().min(2000).max(2100)}).parse(input);
         const previous = workspace.settings;
@@ -109,7 +143,7 @@ export function workspaceActions(vault: ClientVault) {
         if (Number(rate.unitsPerEur) <= 0) throw Error('Rate must be positive.');
         replaceRecord(workspace.rates, item => item.date === rate.date && item.currency === rate.currency, rate);
       } else if (path === 'fx/sync') {
-        return syncPublicFx(workspace, state(workspace, year).events, year);
+        return syncPublicFx(workspace, state(workspace, year).events, params.get('all')==='1' ? 2100 : year);
       } else {
         throw Error('Unknown workspace action.');
       }
@@ -122,11 +156,12 @@ async function syncPublicFx(workspace: VaultWorkspace, events: Event[], year: nu
   const needs = new Map<string, {date: string; currency: string}>();
   for (const event of events) {
     const date = taxDate(event.date);
-    if (Number(date.slice(0, 4)) <= year && event.currency !== 'EUR' && ['BUY','SELL','DIVIDEND','DEPOSIT','WITHDRAWAL','REWARD','CASHBACK'].includes(event.kind)) {
+    if (Number(date.slice(0, 4)) <= year && event.currency !== 'EUR' && ['BUY','SELL','DIVIDEND','DEPOSIT','WITHDRAWAL','REWARD','CASHBACK','EXPENSE','REFUND'].includes(event.kind)) {
       needs.set(date + '|' + event.currency, {date, currency: event.currency});
     }
   }
-  const missing = [...needs.values()].filter(item => !workspace.rates.some(rate => rate.date === item.date && rate.currency === item.currency && rate.verified));
+  const known = new Set(workspace.rates.filter(rate=>rate.verified).map(rate=>rate.date+'|'+rate.currency));
+  const missing = [...needs.values()].filter(item => !known.has(item.date+'|'+item.currency));
   if (!missing.length) return {saved: 0, remaining: 0, errors: []};
   const response = await fetch('https://api.frankfurter.dev/v1/2017-01-01..?base=EUR', {
     credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(25000)
@@ -161,10 +196,12 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, day
   const first = shiftDay(end, 1 - days);
   const current = state(workspace, Number(end.slice(0, 4)));
   const ids = new Map(current.assets.map(asset => [instrumentId(asset.key, asset.provider, asset.provider === 'manual' ? null : asset.providerId), asset.key]));
-  const points = workspace.prices.flatMap(item => {
+  const configured = workspace.prices.flatMap(item => {
     const key = ids.get(item.instrument);
     return key && item.day <= end ? [{key, day: item.day, price: item.price, source: item.source}] : [];
   });
+  const observations = [...current.referencePrices.filter(point=>point.day<=end),...configured];
+  const points = [...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const held = new Set(current.holdings.filter(item => account ? item.account === account : /:(revolut|cdc)$/.test(item.account)).map(item => item.key));
   return {
     history: evolution(current.events, points, end, days, account),

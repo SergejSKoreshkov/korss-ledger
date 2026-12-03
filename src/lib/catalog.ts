@@ -8,6 +8,7 @@ export function accountName(key:string) {
   const pos=key.lastIndexOf(':');
   if(pos<0)return key;
   const scope=key.slice(0,pos), platform=key.slice(pos+1);
+ if (platform==='bank'||platform.startsWith('bank-')) return [scope==='main'?'':scope,platform==='bank'?'Bank account':'Bank account •••• '+platform.split('-')[1]].filter(Boolean).join(' · ');
   return [scope==='main'?'':scope,platforms[platform]||platform].filter(Boolean).join(' · ');
 }
 export function discover(events: Event[]) {

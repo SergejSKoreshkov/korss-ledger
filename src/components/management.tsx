@@ -2,7 +2,6 @@
 import {useState,type FormEvent} from 'react';
 import {accountName} from '@/lib/catalog';
 import type {state} from '@/lib/vault-workspace';
-import {defaultCategories} from '@/lib/engine';
 import {tint} from './balance';
 type Data=Awaited<ReturnType<typeof state>>;
 type Save=(path:string,body:Record<string,unknown>)=>Promise<boolean>;
@@ -24,7 +23,7 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
   return <form onSubmit={submit}><h2>{kind==='Expense'&&category?category:'Add '+kind.toLowerCase()}</h2>
     {!category&&<label>Operation<select value={kind} onChange={e=>setKind(e.target.value)}>{['Expense','Income','Transfer'].map(k=><option key={k}>{k}</option>)}</select></label>}
     <label>Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00" required/></label>
-    {kind==='Expense'&&(category?<input name="category" type="hidden" value={category}/>:<label>Category<select name="category" defaultValue="Other">{defaultCategories.map(c=><option key={c}>{c}</option>)}</select></label>)}
+    {kind==='Expense'&&(category?<input name="category" type="hidden" value={category}/>:<label>Category<select name="category" defaultValue="Other">{data.spendingCategories.map(c=><option key={c}>{c}</option>)}</select></label>)}
     <details open={kind==='Transfer'}><summary>{defaultAccount} · {date} · Edit details</summary>
       <label>{kind==='Transfer'?'From account':'Account'}<input name="account" list="accounts-list" defaultValue={defaultAccount} required/></label>
       <datalist id="accounts-list">{data.accounts.map(a=><option key={a.account} value={a.account}>{a.displayName||accountName(a.account)}</option>)}</datalist>
@@ -34,9 +33,56 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
     </details>
     <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button></form>
 }
-export function Accounts({data,save}:{data:Data;save:Save}){
-  return <section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. The underlying ledger reference stays the same.</p>
+export function Accounts({data,save,openImports}:{data:Data;save:Save;openImports:()=>void}){
+  return <><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. Bank account totals reflect imported movements. Include earlier history to see the full running balance.</p>
     {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
-      <label>{a.account}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/></label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
-    {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>;
+      <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/></label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
+    {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>
+    <section className="panel">
+      <div className="panel-title"><h2>VID account register</h2><button onClick={openImports}>Import VID account list</button></div>
+      <p>Upload the account-register XML exported from VID EDS. An account record can be linked to bank activity. Investment-account status requires separate registration evidence.</p>
+      {!data.vidAccounts.length && <p>No VID account records imported.</p>}
+      {data.vidAccounts.map(item=><form className="account-editor" key={item.id} onSubmit={event=>{
+        event.preventDefault();
+        const account=String(new FormData(event.currentTarget).get('account')||'');
+        void save('account/vid',{id:item.id,account});
+      }}>
+        <div><strong>{item.institution} · •••• {item.lastFour}</strong><small>{[item.type,item.opened && 'Opened '+item.opened].filter(Boolean).join(' · ')}</small></div>
+        <label>Tracked account<select key={item.account} name="account" required defaultValue={item.account??''}>
+          <option value="" disabled>Choose an account</option>
+          {data.accounts.map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}
+        </select></label>
+        <button disabled={!data.accounts.length}>Link account</button>
+      </form>)}
+    </section></>;
+
+}
+
+export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:(id:string)=>Promise<boolean>}){
+  return <section className="panel">
+    <h2>Spending categories and rules</h2>
+    <p>Rules apply to imported spending, including past transactions. A category chosen on an individual transaction takes priority.</p>
+    <form className="inline-form" onSubmit={async event=>{
+      event.preventDefault();
+      const form=event.currentTarget;
+      if(await save('categories/create',Object.fromEntries(new FormData(form))))form.reset();
+    }}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>
+    <form className="inline-form" onSubmit={async event=>{
+      event.preventDefault();
+      const form=event.currentTarget;
+      if(await save('categories/rule',Object.fromEntries(new FormData(form))))form.reset();
+    }}>
+      <label>Description contains<input name="contains" required minLength={2} maxLength={100}/></label>
+      <label>Category<select name="category" aria-label="Category for description rule">{data.spendingCategories.map(category=><option key={category}>{category}</option>)}</select></label>
+      <button>Save rule</button>
+    </form>
+    {data.rules.map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
+      event.preventDefault();
+      void save('categories/rule',{contains:rule.contains,...Object.fromEntries(new FormData(event.currentTarget))});
+    }}>
+      <strong>{rule.contains}</strong>
+      <label>Category<select name="category" defaultValue={rule.category}>{data.spendingCategories.map(category=><option key={category}>{category}</option>)}</select></label>
+      <div><button>Update</button> <button type="button" onClick={()=>void remove(rule.id)}>Remove</button></div>
+    </form>)}
+  </section>;
 }

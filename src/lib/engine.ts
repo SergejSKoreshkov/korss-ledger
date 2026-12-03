@@ -133,8 +133,10 @@ export function positions(events:Event[]) {
 }
 export const defaultCategories = ['Groceries','Dining','Transport','Shopping','Subscriptions','Housing','Health','Travel','Entertainment','Collectibles','Fees','Other'];
 export function categorize(description:string,rules:{contains:string;category:string}[]) {
- const custom=rules.find(r=>description.toLowerCase().includes(r.contains.toLowerCase()));if(custom)return custom.category;
- const defaults: [RegExp,string][]=[[/rimi|lidl|maxima|grocery/i,'Groceries'],[/bolt|yandex|circle k|neste|\bdus\b|csdd/i,'Transport'],[/spotify|netflix|youtube|apple\.com|google/i,'Subscriptions'],[/kfc|restaurant|cafe|pizza|hacapur/i,'Dining'],[/pharma|aptieka|drogas/i,'Health'],[/crypto\.com/i,'Collectibles']];
+ const normalized=description.toLowerCase();
+ const custom=rules.reduce<(typeof rules)[number]|undefined>((best,rule)=>normalized.includes(rule.contains.toLowerCase())&&(!best||rule.contains.length>best.contains.length)?rule:best,undefined);
+ if(custom)return custom.category;
+ const defaults: [RegExp,string][]=[[/rimi|lidl|maxima|grocery|\baldi\b|\belvi\b|\btop!|\bmego\b/i,'Groceries'],[/wolt|bolt food/i,'Dining'],[/bolt|yandex|circle k|neste|\bdus\b|csdd/i,'Transport'],[/spotify|netflix|youtube|apple\.com|google/i,'Subscriptions'],[/\bkfc\b|restaurant|caf[eé]|pizza|hacapur|wolt|bolt food/i,'Dining'],[/pharma|aptieka|drogas/i,'Health'],[/crypto\.com/i,'Collectibles']];
  return defaults.find(([pattern])=>pattern.test(description))?.[1]||'Other';
 }
 export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:{contains:string;category:string}[]) {

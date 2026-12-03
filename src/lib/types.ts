@@ -1,4 +1,4 @@
-export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
+export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'bank-csv' | 'bank-camt' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
 export type Row = Record<string, string>;
 export type SourceRow = { fingerprint: string; format: Format; scope: string; line: number; data: Row };
 export type ParsedFile = { format: Format; rows: SourceRow[]; summary: Record<string, unknown>; warnings: string[] };

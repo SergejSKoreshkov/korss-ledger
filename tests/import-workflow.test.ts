@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {commitImport, emptyWorkspace, previewImport, state} from '../src/lib/vault-workspace';
+import {workspaceActions} from '../src/lib/vault-operations';
+import type {ClientVault} from '../src/lib/vault-client';
+import {parseStatement} from '../src/lib/parser';
+
+const bytes = (value:string) => new TextEncoder().encode(value);
+
+function fixture() {
+  const workspace=emptyWorkspace();
+  const api=workspaceActions({
+    read:async operation=>operation(workspace),
+    update:async operation=>operation(workspace)
+  } as ClientVault);
+  const add=(filename:string,text:string)=>{
+    const preview=previewImport(workspace,filename,bytes(text),'main',[]);
+    commitImport(workspace,[preview.id]);
+    return preview;
+  };
+  return {workspace,api,add};
+}
+
+test('reconciles bank history, classifies spending with editable rules and links a VID account',async()=>{
+  const {workspace,api,add}=fixture();
+  const header='Date;Description;Amount;Currency;Account;Reference;Kind\n';
+  const spending='03.01.2026;Rimi store;-12,50;EUR;LV00TEST1234;pay1;expense\n';
+  const transfer='2026-01-03;Between own accounts;-30;EUR;LV00TEST1234;pay2;transfer\n';
+  add('one.csv',header+spending);
+  add('two.csv',header+spending+transfer);
+  add('vid.xml','<BankAccounts><AccountRecordResponseListStructure><AccountRecord><Institution><Name>Test Bank</Name></Institution><AccountNumber>LV00 TEST 1234</AccountNumber><AccountOpenDate>2020-01-01</AccountOpenDate><AccountType>Current</AccountType></AccountRecord></AccountRecordResponseListStructure></BankAccounts>');
+  let current=state(workspace,2026);
+  assert.equal(current.statistics.rawRows,2);
+  assert.equal(current.expenses.total,'12.50');
+  assert.equal(current.expenses.rows[0].category,'Groceries');
+  assert.equal(current.events.find(x=>x.description==='Between own accounts')?.kind,'INTERNAL');
+  assert.equal(current.vidAccounts[0].lastFour,'1234');
+  assert.equal(current.vidAccounts[0].account,current.accounts[0].account);
+  assert.equal(current.accounts[0].regime,'ordinary');
+  await api('categories/create',{name:'Household food'});
+  await api('categories/rule',{contains:'rimi',category:'Household food'});
+  current=state(workspace,2026);
+  assert.equal(current.expenses.rows[0].category,'Household food');
+  await api('category',{eventId:current.expenses.rows[0].eventId,category:'Other'});
+  assert.equal(state(workspace,2026).expenses.rows[0].category,'Other');
+});
+
+test('parses posted CAMT.053 entries and excludes pending balances',()=>{
+  const {add,workspace}=fixture();
+  const statement='<c:Document xmlns:c="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><c:BkToCstmrStmt><c:Stmt><c:Acct><c:Id><c:IBAN>LV00TEST1234</c:IBAN></c:Id></c:Acct><c:Ntry><c:Amt Ccy="EUR">9.00</c:Amt><c:CdtDbtInd>DBIT</c:CdtDbtInd><c:Sts>BOOK</c:Sts><c:BookgDt><c:Dt>2026-01-03</c:Dt></c:BookgDt><c:AddtlNtryInf>Pizza</c:AddtlNtryInf></c:Ntry><c:Ntry><c:Sts>PDNG</c:Sts></c:Ntry></c:Stmt></c:BkToCstmrStmt></c:Document>';
+  assert.equal(parseStatement('bank.xml',bytes(statement)).format,'bank-camt');
+  add('bank.xml',statement);
+  const current=state(workspace,2026);
+  assert.equal(current.expenses.rows.length,1);
+  assert.equal(current.expenses.rows[0].category,'Dining');
+});
+
+test('groups repeated reward decisions without resolving unrelated warnings',async()=>{
+  const {add,workspace,api}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_test.csv',header+
+    '2026-01-02 12:00:00,R1,ETH,0.01,,,EUR,20,22,promotion_reward,\n'+
+    '2026-01-03 12:00:00,R2,ETH,0.01,,,EUR,21,23,promotion_reward,\n'+
+    '2026-01-04 12:00:00,Deposit,ETH,0.1,,,EUR,210,230,crypto_deposit,\n');
+  const current=state(workspace,2026);
+  const rewards=current.groups.find(group=>group.bulk);
+  assert.equal(rewards?.items.length,2);
+  await api('review/group?year=2026',{key:rewards!.key,count:2,treatment:'income',note:'Verified test reward evidence'});
+  const next=state(workspace,2026);
+  assert.equal(next.groups.length,1);
+  assert.equal(next.groups[0].kind,'TRANSFER_IN');
+  assert.equal(next.tax.otherIncome,'41.00');
+});
+
+test('uses dated statement prices for shares and preserves manual precedence',()=>{
+  const {add,workspace}=fixture();
+  add('revolut.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-03,TEST,BUY,2,45,91,EUR,1\n');
+  const holding=()=>state(workspace,2026).holdings.find(item=>item.key==='stock:TEST')!;
+  assert.equal(holding().price,'45');
+  assert.equal(holding().asOf,'2026-01-03');
+  assert.equal(holding().estimated,true);
+  workspace.assets.find(a=>a.key==='stock:TEST')!.manualPrice='52';
+  assert.equal(holding().price,'52');
+  assert.equal(holding().estimated,false);
+});

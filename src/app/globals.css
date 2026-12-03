@@ -30,3 +30,26 @@
   width: auto;
   margin-top: .2rem;
 }
+
+.review-group {
+  border-top: 1px solid var(--border);
+  padding: .8rem 0;
+}
+.review-group summary {
+  cursor: pointer;
+}
+.review-group summary small {
+  display: block;
+  margin: .25rem 0 0 1.15rem;
+}
+.review-group form {
+  margin: 1rem 0;
+}
+
+.app-shell > aside {
+  overflow-y: auto;
+}
+.app-shell > aside nav,
+.app-shell > aside .signout {
+  flex-shrink: 0;
+}

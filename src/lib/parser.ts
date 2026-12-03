@@ -2,6 +2,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import {bankCsv, bankXml, xmlObject, xmlList, xmlText} from './bank-import';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
 export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main'): ParsedFile {
@@ -12,8 +13,9 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
   return {format:'evidence-image', rows:[], summary:{purpose:'Supporting screenshot. No amounts extracted automatically.'}, warnings:[]};
  }
  const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, '');
- if (text.trimStart().startsWith('<')) return parseXml(text);
- const csv: string[][] = parse(text, { bom: true, skip_empty_lines: true, relax_column_count: true });
+ if (text.trimStart().startsWith('<')) return parseXml(text, scope);
+ const delimiter = text.split(/\r?\n/, 1)[0].includes(';') ? ';' : ',';
+ const csv: string[][] = parse(text, {delimiter, bom: true, skip_empty_lines: true, relax_column_count: true});
  if (!csv.length) throw new Error('Empty CSV.');
  let format: Format;
  if (csv[0][0] === 'Income from Sells') format = 'revolut-pnl';
@@ -23,7 +25,11 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
   else if (/^cash_/i.test(filename)) format = 'cdc-cash';
   else if (/^crypto_/i.test(filename)) format = 'cdc-crypto';
   else throw new Error('Keep the original Crypto.com filename prefix: crypto_, cash_, or card_. Their headers are identical.');
- } else throw new Error('Unsupported CSV headers. Use original Revolut brokerage/P&L or Crypto.com exports.');
+ } else {
+  const bank = bankCsv(csv);
+  if (bank) return statementRows(bank,'bank-csv',scope);
+  throw Error('Unsupported CSV headers. Use a provider export or bank CSV with Date, Description, Amount and Currency.');
+ }
  const rows: SourceRow[] = []; let header = csv[0]; let section=''; const occurrences = new Map<string, number>();
  for (let i=1;i<csv.length;i++) {
   const values=csv[i];
@@ -41,15 +47,31 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
  const dates=rows.map(r=>r.data['Timestamp (UTC)']||r.data.Date||r.data['Date sold']).filter(Boolean).sort();
  return {format,rows,summary:{rows:rows.length,from:dates[0]||null,to:dates.at(-1)||null},warnings:[]};
 }
-function parseXml(text: string): ParsedFile {
+function statementRows(data: Row[], format: Format, scope: string): ParsedFile {
+ const seen = new Map<string, number>();
+ const rows = data.map((item, index) => {
+  const content = JSON.stringify(item);
+  const occurrence = (seen.get(content) ?? 0) + 1;
+  seen.set(content, occurrence);
+  return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (format==='bank-csv'?2:1), data: item};
+ });
+ const dates = rows.map(row=>row.data.Date).sort();
+ return {format, rows, summary:{rows:rows.length,from:dates[0]??null,to:dates.at(-1)??null}, warnings:[]};
+}
+function parseXml(text: string, scope: string): ParsedFile {
  if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error('XML document types and entity declarations are not supported.');
  if (XMLValidator.validate(text)!==true) throw new Error('Malformed XML.');
- const xml=new XMLParser({ignoreAttributes:false,parseTagValue:false,processEntities:false}).parse(text);
- if(xml.BankAccounts) {
-  const records=xml.BankAccounts.AccountRecordResponseListStructure?.AccountRecord || [];
-  const list=Array.isArray(records)?records:[records];
-  const accounts=list.map((r:Record<string,unknown>)=>({institution:(r.Institution as Record<string,string>)?.Name, account:r.AccountNumber, opened:r.AccountOpenDate, type:r.AccountType}));
-  return {format:'eds-accounts',rows:[],summary:{accounts},warnings:['Account-register entries alone do not prove registered investment-account tax status.']};
+ const xml=new XMLParser({ignoreAttributes:false,parseTagValue:false,processEntities:false,removeNSPrefix:true}).parse(text);
+ const bank = bankXml(xmlObject(xml.Document ?? xml));
+ if (bank) return statementRows(bank,'bank-camt',scope);
+ const register = xml.BankAccounts ?? xml.Document?.BankAccounts;
+ if(register) {
+  const accountList = xmlObject(xmlObject(register).AccountRecordResponseListStructure).AccountRecord;
+  const accounts = xmlList(accountList).map(value=>{
+   const row = xmlObject(value), institution = xmlObject(row.Institution);
+   return {institution:xmlText(institution.Name), account:xmlText(row.AccountNumber), opened:xmlText(row.AccountOpenDate), type:xmlText(row.AccountType)};
+  }).filter(account=>account.account);
+  return {format:'eds-accounts',rows:[],summary:{accounts},warnings:[]};
  }
  const declaration=xml.DeclarationFile?.Declaration || xml;
  const key=Object.keys(declaration).find(k=>/^DokIINGD/.test(k));

@@ -6,6 +6,16 @@ function base(row: SourceRow): Event {
  const r=row.data; const stock=row.format.startsWith('revolut');
  return {id:row.fingerprint,account:`${row.scope}:${stock?'revolut':row.format==='cdc-card'?'cdc-card':'cdc'}`,date:dateText(r['Timestamp (UTC)']||r.Date||r['Date sold']),kind:'OTHER',description:r['Transaction Description']||r.Type||r['Security name']||'',symbol:alias(r.Ticker||r.Symbol||r.Currency||''),assetClass:stock?'stock':'crypto',quantity:'0',currency:r.Currency||'EUR',gross:'0',fee:'0',valueEur:null,legs:[],sourceIds:[row.fingerprint],warnings:[],rawKind:r['Transaction Kind']||r.Type||''};
 }
+function bankEvent(row: SourceRow): Event {
+ const item=row.data;
+ const amount=D(item.Amount);
+ const account=item.Account ? row.scope+':bank-'+item.Account.slice(-4)+'-'+hash(item.Account).slice(0,8) : row.scope+':bank';
+ const kind = item.Kind==='transfer' ? 'INTERNAL' : item.Kind==='refund' ? 'REFUND' : amount.lt(0) ? 'EXPENSE' : 'INCOME';
+ return {id:row.fingerprint,account,date:dateText(item.Date),kind,description:item.Description,symbol:item.Currency,
+  assetClass:'cash',currency:item.Currency,gross:amount.abs().toFixed(),quantity:amount.abs().toFixed(),fee:'0',
+  valueEur:item.Currency==='EUR'?amount.abs().toFixed():null,legs:[{asset:'cash:'+item.Currency,quantity:amount.toFixed()}],
+  sourceIds:[row.fingerprint],warnings:[],rawKind:row.format};
+}
 function currencyValue(value: string) { return /^[€]/.test(value)?'EUR':/^[$]/.test(value)?'USD':/^£/.test(value)?'GBP':null; }
 function cryptoEvent(row: SourceRow): Event {
  const e=base(row),r=row.data,k=e.rawKind,amount=D(num(r.Amount)),qty=amount.abs();
@@ -87,7 +97,7 @@ function stockEvent(row: SourceRow): Event {
 function DecimalMax(a: ReturnType<typeof D>,b: ReturnType<typeof D>) {return a.gt(b)?a.toFixed():b.toFixed();}
 export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue> = {}): Event[] {
  const main=rows.filter(r=>r.format!=='revolut-pnl');
- const events=main.map(r=>r.format==='revolut-account'?stockEvent(r):cryptoEvent(r));
+ const events=main.map(r=>r.format==='revolut-account'?stockEvent(r):r.format.startsWith('bank-')?bankEvent(r):cryptoEvent(r));
  const pnl=rows.filter(r=>r.format==='revolut-pnl');const groups=new Map<string,SourceRow[]>();
  for(const row of pnl) {
   const r=row.data;const date=r['Date sold']||r.Date;const key=`${row.scope}|${date}|${alias(r.Symbol)}|${r._section}`;

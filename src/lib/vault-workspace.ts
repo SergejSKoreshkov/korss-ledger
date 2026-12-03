@@ -1,7 +1,9 @@
 import {discover} from './catalog';
 import {identifyRows} from './duplicates';
-import {calculateYear, expenseSummary, positions} from './engine';
-import {D} from './money';
+import {calculateYear, defaultCategories, expenseSummary, positions} from './engine';
+import {D, taxDate} from './money';
+import {reviewGroups} from './review-groups';
+import type {PricePoint} from './price-history';
 import {normalize} from './normalize';
 import {hash, parseStatement} from './parser';
 import {decodeKey, encodeKey} from './vault-crypto';
@@ -33,6 +35,8 @@ export const defaultSettings = {
 export type VaultWorkspace = {
   version: 1;
   theme?: 'light' | 'dark';
+  spendingCategories?: string[];
+  vidLinks?: Record<string, string>;
   imports: ImportBatch[];
   identities: {key: string; fingerprint: string}[];
   rows: (SourceRow & {batchId: string})[];
@@ -148,37 +152,91 @@ export function deleteImport(workspace: VaultWorkspace, id: string) {
   return {uniqueRows};
 }
 
+export function registryAccounts(workspace: VaultWorkspace, events: Event[]) {
+  const registry = new Map<string,{id:string;institution:string;lastFour:string;opened:string;type:string;account:string|null}>();
+  const byRow = new Map(events.filter(event=>event.rawKind.startsWith('bank-')).map(event=>[event.id,event.account]));
+  const matches = new Map<string,Set<string>>();
+  for (const row of workspace.rows) {
+    const ledgerAccount = byRow.get(row.fingerprint);
+    if (!ledgerAccount || !row.data.Account) continue;
+    const set = matches.get(row.data.Account) ?? new Set<string>();
+    set.add(ledgerAccount);
+    matches.set(row.data.Account,set);
+  }
+  for (const batch of workspace.imports) {
+    if (batch.format!=='eds-accounts'||batch.status!=='committed'||!Array.isArray(batch.preview.accounts)) continue;
+    for (const item of batch.preview.accounts) {
+      if (!item || typeof item.account!=='string') continue;
+      const number = item.account.replace(/\s/g,'').toUpperCase();
+      if (!number) continue;
+      const id = hash(number);
+      const candidates = matches.get(number);
+      const account = workspace.vidLinks?.[id] ?? (candidates?.size===1 ? [...candidates][0] : null);
+      registry.set(id,{id,institution:String(item.institution||'Bank account'),lastFour:number.slice(-4),opened:String(item.opened||''),type:String(item.type||''),account});
+    }
+  }
+  return [...registry.values()];
+}
+
+export function statementPrices(events: Event[], rates: FxValue[]): PricePoint[] {
+  const fx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
+  const prices = new Map<string,PricePoint>();
+  for (const event of events) {
+    if (event.assetClass==='cash'||!['BUY','SELL'].includes(event.kind)||!event.symbol||D(event.quantity).lte(0)) continue;
+    const day = taxDate(event.date), key = event.assetClass+':'+event.symbol;
+    const rate = event.currency==='EUR' ? '1' : fx.get(day+'|'+event.currency);
+    const value = rate && D(rate).gt(0) ? D(event.gross).div(rate) : event.valueEur ? D(event.valueEur) : null;
+    if (!value || value.lte(0)) continue;
+    prices.set(key+'|'+day,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
+  }
+  return [...prices.values()];
+}
+
 export function state(workspace: VaultWorkspace, year: number) {
   const {rows, reviews, rates, settings, rules} = workspace;
   const reviewMap = Object.fromEntries(reviews.map(item => [item.eventId, item]));
+  const verifiedFx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
   const events = [...normalize(rows, reviewMap), ...workspace.manual].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  for (const event of events) {
+    if (event.valueEur!==null || !['EXPENSE','REFUND'].includes(event.kind)) continue;
+    const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
+    if (rate && D(rate).gt(0)) event.valueEur = D(event.gross).div(rate).toFixed();
+  }
   const catalog = discover(events);
   const accounts = [...workspace.accounts, ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
+  const referencePrices = statementPrices(events, rates);
+  const latestReferences = new Map<string,PricePoint>();
+  for (const point of referencePrices) {
+    const prior = latestReferences.get(point.key);
+    if (!prior || point.day>=prior.day) latestReferences.set(point.key,point);
+  }
   const holdings = positions(events).map(position => {
     const setting = assets.find(item => item.key === position.key);
     const quote = workspace.quotes.find(item => item.assetKey === position.key);
     const eurCash = position.key === 'cash:EUR';
-    const chosen = eurCash ? '1' : setting?.provider === 'manual' ? setting.manualPrice : quote?.priceEur;
+    const configured = setting?.provider==='manual' ? setting.manualPrice : quote?.priceEur;
+    const reference = latestReferences.get(position.key);
+    const fallback = !configured && !eurCash ? reference : undefined;
+    const chosen = eurCash ? '1' : configured ?? fallback?.price;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
       value: chosen ? D(position.quantity).mul(chosen).toFixed(2) : null,
-      provider: eurCash ? 'EUR' : setting?.provider || 'unmapped', providerId: setting?.providerId || '',
-      asOf: setting?.provider === 'manual' ? setting.priceDate : quote?.asOf,
+      provider: eurCash ? 'EUR' : fallback?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
+      asOf: fallback?.day ?? (setting?.provider === 'manual' ? setting.priceDate : quote?.asOf),
+      estimated: !!fallback,
       stale: !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
     };
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);
-  const issues = events.filter(e => e.warnings.length).map(e => ({
-    eventId: e.id, date: e.date, description: e.description, kind: e.kind, symbol: e.symbol,
-    warnings: e.warnings, treatment: e.treatment, basisEur: e.basisEur
-  }));
+  const groups = reviewGroups(events, year);
+  const spendingCategories = [...new Set([...defaultCategories,...(workspace.spendingCategories??[]),...workspace.rules.map(rule=>rule.category),...workspace.categories.map(item=>item.category)])];
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, issues, imports, settings, rules, accounts, rates, assets, theme: workspace.theme ?? 'light',
+    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: holdings.reduce((sum, h) => sum.plus(h.value || 0), D(0)).toFixed(2)}
   };
