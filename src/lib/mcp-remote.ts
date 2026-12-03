@@ -32,18 +32,32 @@ function parameters(p:URLSearchParams){
  if(p.get('client_id')!==client || p.get('redirect_uri')!==redirect || p.get('response_type')!=='code' || p.get('code_challenge_method')!=='S256' || p.get('resource')!==resource || !/^[\w-]{43}$/.test(p.get('code_challenge')||'') || scopes.some(s=>!names.includes(s)))throw Error();
  return scopes;
 }
+function consentPage(title:string, content:string, status=200){
+ return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>'+title+'</title><main><h1>'+title+'</h1>'+content+'</main></html>',{status,headers:{
+   'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'same-origin',
+   'Content-Security-Policy':"default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'"
+ }});
+}
 async function consent(req:NextRequest){
  const p=req.nextUrl.searchParams;
  const requested=parameters(p);
+ if(req.method!=='GET'&&(req.method!=='POST'||req.headers.get('origin')!==origin))return forbidden();
  const owner=await accountFor(req);
  const link=owner?await db.mcpLink.findUnique({where:{owner}}):null;
- if(!link||!active(link))return json({instruction:'Open Korss Ledger in this browser, unlock your vault, enable ChatGPT in Settings, then reload this page.'},403);
- const scopes=requested.filter(s=>link.scopes.includes(s));
- if(!scopes.length)return forbidden();
- if(req.method==='GET'){
-   return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect ChatGPT to Korss Ledger</title><main><h1>Connect ChatGPT to Korss Ledger?</h1><p>Allow this ChatGPT connection to use the following tools for this session:</p><ul>'+scopes.map(s=>'<li>'+definitions.find(d=>d.name===s)!.description+'</li>').join('')+'</ul><p>Tool results will be shared with ChatGPT. You can disconnect in Ledger Settings.</p><form method="post"><button>Authorize ChatGPT</button></form></main></html>',{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'"}});
+ if(!link||!active(link)){
+   return consentPage('Continue connecting ChatGPT',
+     '<p>If Korss Ledger is already unlocked with ChatGPT enabled, select Continue to load your session.</p>'+
+     '<p>Otherwise, <a href="/" target="_blank" rel="noopener">open Korss Ledger</a> in this browser, unlock it, enable the ChatGPT connection in Settings, and keep Settings open. Then return here and select Continue.</p>'+
+     '<p><a href="?'+p.toString().replaceAll('&','&amp;')+'">Continue</a></p>',req.method==='POST'?403:200);
  }
- if(req.headers.get('origin')!==origin)return forbidden();
+ const scopes=requested.filter(s=>link.scopes.includes(s));
+ if(!scopes.length)return consentPage('No requested tools are enabled','<p>Enable at least one of the requested tools in Ledger Settings, then reload this page.</p>',403);
+ if(req.method==='GET'){
+   return consentPage('Connect ChatGPT to Korss Ledger?',
+     '<p>Allow this ChatGPT connection to use the following tools for this session:</p><ul>'+
+     scopes.map(s=>'<li>'+definitions.find(d=>d.name===s)!.description+'</li>').join('')+
+     '</ul><p>Tool results will be shared with ChatGPT. You can disconnect in Ledger Settings.</p><form method="post"><button>Authorize ChatGPT</button></form>');
+ }
  const code=secret();
  await db.mcpGrant.create({data:{id:hash(code),linkId:link.id,challenge:p.get('code_challenge')!,scopes,expires:after(90000)}});
  const url=new URL(redirect);url.searchParams.set('code',code);url.searchParams.set('iss',origin);if(p.has('state'))url.searchParams.set('state',p.get('state')!);

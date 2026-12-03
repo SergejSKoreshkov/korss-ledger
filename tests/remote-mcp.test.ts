@@ -23,3 +23,14 @@ test('OAuth rejects an unregistered redirect and the relay rejects a cross-origi
  assert.equal((await remote(new NextRequest(address),'authorize')).status,400);
  assert.equal((await remote(new NextRequest(endpoint+'/bridge',{method:'POST',headers:{Origin:'https://example.org'},body:'{}'}),'bridge')).status,403);
 });
+
+test('cross-site arrival provides a same-site continuation while cross-origin approval is denied',async()=>{
+ const address=new URL(endpoint+'/authorize');
+ address.search=new URLSearchParams({client_id:'https://chatgpt.com/oauth/client.json',redirect_uri:'https://chatgpt.com/connector_platform_oauth_redirect',response_type:'code',code_challenge_method:'S256',code_challenge:'a'.repeat(43),resource:endpoint,state:'test"><script>'}).toString();
+ const get=await remote(new NextRequest(address),'authorize');
+ assert.equal(get.status,200);
+ assert.equal(get.headers.get('Referrer-Policy'),'same-origin');
+ const html=await get.text();
+ assert.match(html,/href="\?client_id=.*&amp;state=test%22%3E%3Cscript%3E">Continue/);
+ assert.equal((await remote(new NextRequest(address,{method:'POST',headers:{Origin:'null'}}),'authorize')).status,403);
+});
