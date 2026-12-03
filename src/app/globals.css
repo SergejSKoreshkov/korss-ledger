@@ -76,3 +76,14 @@
 
 .category-label { display: inline-flex; align-items: center; gap: .45rem; }
 .category-icon { flex: 0 0 auto; color: var(--muted); }
+
+.inspect-chart { cursor: crosshair; }
+.chart-breakdown caption { text-align: left; font-weight: 600; padding: .55rem 0; }
+.evolution-panel .chart-breakdown { margin-bottom: .65rem; }
+.pulse > button { position: relative; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; border-radius: 3px; }
+.pulse > button.chart-day-active { background: color-mix(in srgb, #8a6cbc 22%, transparent); }
+.pulse > button i, .pulse > button b { pointer-events: none; }
+.chart-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.chart-controls label { flex: 1 1 12rem; }
+.chart-controls input[type=range] { padding: 0; accent-color: #7959a2; }
+.chart-readout { margin: .5rem 0; font-size: .88rem; }

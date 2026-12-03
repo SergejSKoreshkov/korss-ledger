@@ -1,9 +1,10 @@
 'use client';
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type {state} from '@/lib/vault-workspace';
 import {accountName} from '@/lib/catalog';
 import {CategoryIcon} from './category-icon';
+import {chartPosition} from './chart-interaction';
 import {taxDate} from '@/lib/money';
 type Data=Awaited<ReturnType<typeof state>>;
 export const euro=(n:number)=>n.toLocaleString('en-IE',{style:'currency',currency:'EUR'});
@@ -31,7 +32,10 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
   const initialDay=currentMonthHasActivity?today:lastCashFlow.get('')??(today.startsWith(String(data.year))?today:days.filter(day=>day.startsWith(String(data.year))).at(-1));
   const [month,setMonth]=useState(Number(initialDay?.slice(5,7)||'12'));
   const [selected,select]=useState('');
+  const [selectedDay,selectDay]=useState<number|null>(null);
+  const [hoveredDay,hoverDay]=useState<number|null>(null);
   const period=data.year+'-'+String(month).padStart(2,'0');
+  useEffect(()=>{selectDay(null);hoverDay(null);},[period,selected]);
   const profile=(a:string)=>data.accounts.find(p=>p.account===a);
   const registryByAccount=new Map(data.vidAccounts.filter(item=>item.account).map(item=>[item.account,item]));
   const statementAccounts=new Set(data.statementAccounts.map(item=>item.account));
@@ -66,7 +70,11 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
   let missing=0;const categories=new Map<string,number>();
   for(const {e,date} of activity){
     const day=flows[Number(date.slice(8))-1],exp=expenseById.get(e.id);
-    if(exp){if(exp.missingFx){missing++;continue;}day.spend+=Number(exp.amount);categories.set(exp.category,(categories.get(exp.category)||0)+Number(exp.amount));}
+    if(exp){
+      if(exp.missingFx){missing++;continue;}
+      day.spend+=Number(exp.amount);
+      if(selectedDay===null||Number(date.slice(8))-1===selectedDay)categories.set(exp.category,(categories.get(exp.category)||0)+Number(exp.amount));
+    }
     if(e.kind==='INCOME'){if(e.valueEur===null)missing++;else day.income+=Number(e.valueEur);}
   }
   const income=flows.reduce((s,d)=>s+d.income,0),spend=flows.reduce((s,d)=>s+d.spend,0);
@@ -74,6 +82,14 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
   const low=Math.min(...values),range=Math.max(...values)-low||1;
   const points=values.map((v,i)=>[4+i*392/(values.length-1),54-(v-low)/range*48].join(',')).join(' ');
   const peak=Math.max(1,...flows.flatMap(d=>[d.income,Math.abs(d.spend)]));
+  const previewDay=hoveredDay??selectedDay;
+  const chartDay=(position:number)=>Math.max(0,Math.round(position*flows.length)-1);
+  const dayLabel=(index:number)=>new Date(data.year,month-1,index+1).toLocaleDateString('en',{day:'numeric',month:'short',year:'numeric'});
+  const selectedActivity=selectedDay===null?activity:activity.filter(item=>Number(item.date.slice(8))-1===selectedDay);
+  function pinDay(index:number){
+    hoverDay(null);
+    selectDay(index);
+  }
   return <div className="daily-sheet">
     <div className="month-switch"><button aria-label="Previous month" disabled={month===1} onClick={()=>setMonth(month-1)}><ChevronLeft size={17}/></button><strong>{new Date(data.year,month-1,15).toLocaleDateString('en',{month:'long',year:'numeric'})}</strong><button aria-label="Next month" disabled={month===12} onClick={()=>setMonth(month+1)}><ChevronRight size={17}/></button></div>
     <div className="sheet-tabs">{[['Balance','overview'],['Operations','transactions'],['Portfolio','assets'],['Taxes','taxes']].map(([label,id])=><button key={id} aria-current={id==='overview'?'page':undefined} onClick={()=>navigate(id)}>{label}</button>)}</div>
@@ -84,7 +100,12 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · {currentReport?'Reported balance':'Latest available value'}</small><h2>{valued.length?euro(total):'—'}</h2>
     {currentReport?<small>{currentReport.source} · recorded {currentReport.recordedOn}</small>:!!reports&&<small>Includes {reports} dated provider {reports===1?'balance':'balances'}.</small>}
     {!!unpriced&&<small>{unpriced} unpriced positions</small>}
-    <svg viewBox="0 0 400 62" className="flow-line" role="img" aria-label="Cumulative recorded net cash flow this month"><polyline points={points} fill="none" stroke="#8a6cbc" strokeWidth="2" strokeLinejoin="round"/></svg>
+    <svg viewBox="0 0 400 62" preserveAspectRatio="none" className="flow-line inspect-chart" role="img" aria-label="Cumulative recorded net cash flow this month"
+      onPointerMove={event=>{if(event.pointerType==='mouse')hoverDay(chartDay(chartPosition(event)));}}
+      onPointerLeave={()=>hoverDay(null)} onPointerDown={event=>pinDay(chartDay(chartPosition(event)))}>
+      <polyline points={points} fill="none" stroke="#8a6cbc" strokeWidth="2" strokeLinejoin="round"/>
+      {previewDay!==null&&<line x1={4+(previewDay+1)*392/flows.length} x2={4+(previewDay+1)*392/flows.length} y1="4" y2="56" stroke="var(--muted)" strokeDasharray="3 4"/>}
+    </svg>
     <small>Cumulative net cash flow · {period}</small>
     <div className="three-totals">{[['Income',income],['Net flow',income-spend],['Spending',spend]].map(([k,v])=><div key={k}><small>{k}</small><strong>{euro(Number(v))}</strong></div>)}</div>
     {!!missing&&<small>{missing} entries need EUR values.</small>}
@@ -111,9 +132,25 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     </section>}
     {selected&&<button onClick={()=>select('')}>Clear account filter</button>}
     <div className="balance-title"><h2>Operations</h2><small>Daily income and spending</small></div>
-    <div className="pulse" role="img" aria-label="Daily income above the baseline and net spending below it">{flows.map((d,i)=><div key={i} title={(i+1)+' · income '+euro(d.income)+' · spending '+euro(d.spend)}><i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'#38a0d4'}}/><b style={{height:Math.max(0,d.spend)/peak*38,background:'#c45c94'}}/></div>)}</div>
+    <div className="pulse" role="group" aria-label="Daily income and spending" onPointerLeave={()=>hoverDay(null)}>
+      {flows.map((d,i)=><button type="button" key={i} tabIndex={-1} aria-pressed={selectedDay===i}
+        aria-label={dayLabel(i)+' · Income '+euro(d.income)+' · Spending '+euro(d.spend)}
+        className={previewDay===i?'chart-day-active':undefined}
+        onPointerEnter={event=>{if(event.pointerType==='mouse')hoverDay(i);}} onClick={()=>pinDay(i)}>
+        <i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'#38a0d4'}}/>
+        <b style={{height:Math.max(0,d.spend)/peak*38,background:'#c45c94'}}/>
+      </button>)}
+    </div>
+    <div className="chart-controls">
+      <label>Inspect spending date<input type="range" min="0" max={flows.length-1} value={previewDay??flows.length-1}
+        aria-valuetext={dayLabel(previewDay??flows.length-1)} onChange={event=>pinDay(Number(event.target.value))}/></label>
+      {selectedDay!==null&&<button type="button" onClick={()=>{selectDay(null);hoverDay(null);}}>Show full month</button>}
+    </div>
+    {previewDay!==null&&flows[previewDay]&&<p className="chart-readout">
+      <strong>{dayLabel(previewDay)}</strong> · Income {euro(flows[previewDay].income)} · Spending {euro(flows[previewDay].spend)} · Net {euro(flows[previewDay].income-flows[previewDay].spend)}
+    </p>}
     <div className="daily-actions">{['Expense','Income','Transfer'].map(k=><button key={k} onClick={()=>entry(k,selected)}><Plus size={14}/>{k}</button>)}</div>
-    <div className="sheet-bottom"><section><h2>Recent operations</h2>{activity.slice(-5).reverse().map(({e,date})=><button className="operation-line" key={e.id} onClick={()=>openEvent(e.id)}><span>{e.description}<small>{date} · {title(e.account)}</small></span><strong>{e.valueEur===null?e.symbol:euro(Number(e.valueEur))}</strong></button>)}{!activity.length&&<p>No operations in this month.</p>}</section>
-    <section><h2>Spending by category</h2>{[...categories].sort((a,b)=>b[1]-a[1]).map(([k,v])=><div className="category-line" key={k}><span className="category-label"><CategoryIcon category={k}/>{k}</span><strong>{euro(v)}</strong></div>)}{!categories.size&&<p>No recorded spending in this month.</p>}</section></div>
+    <div className="sheet-bottom"><section><h2>{selectedDay===null?'Recent operations':'Operations on '+dayLabel(selectedDay)}</h2>{selectedActivity.slice(-5).reverse().map(({e,date})=><button className="operation-line" key={e.id} onClick={()=>openEvent(e.id)}><span>{e.description}<small>{date} · {title(e.account)}</small></span><strong>{e.valueEur===null?e.symbol:euro(Number(e.valueEur))}</strong></button>)}{!selectedActivity.length&&<p>No operations in this period.</p>}</section>
+    <section><h2>{selectedDay===null?'Spending by category':'Spending by category on '+dayLabel(selectedDay)}</h2>{[...categories].sort((a,b)=>b[1]-a[1]).map(([k,v])=><div className="category-line" key={k}><span className="category-label"><CategoryIcon category={k}/>{k}</span><strong>{euro(v)}</strong></div>)}{!categories.size&&<p>No recorded spending in this period.</p>}</section></div>
   </div>;
 }

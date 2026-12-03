@@ -49,3 +49,20 @@ test('applies provider totals only on their reporting date and retains other acc
  assert.deepEqual(result.map(p=>p.value),['45.00','110.00','45.00']);
  assert.deepEqual(result.map(p=>p.reportedAccounts),[0,1,0]);
 });
+
+test('returns account contributions and valuation evidence summing to the selected date total',()=>{
+ const rows=[
+  event('2026-01-01',{kind:'DEPOSIT',valueEur:'300',legs:[{asset:'cash:EUR',quantity:'300'}]}),
+  event('2026-01-01',{account:'main:cdc',kind:'DEPOSIT',valueEur:'20',legs:[{asset:'cash:EUR',quantity:'20'}]}),
+  event('2026-01-02',{account:'main:cdc',legs:[{asset:'crypto:ABC',quantity:'1'}]})
+ ];
+ const reported=[{account:'main:revolut',day:'2026-01-02',amountEur:'310.10'}];
+ const active=evolution(rows,[],'2026-01-02',2,'',reported)[1];
+ assert.equal(active.value,'330.10');
+ assert.equal(active.contributions,'320.00');
+ assert.deepEqual(active.accounts,[
+  {account:'main:revolut',value:'310.10',contributions:'300.00',missing:0,carried:0,reported:true},
+  {account:'main:cdc',value:'20.00',contributions:'20.00',missing:1,carried:0,reported:false}
+ ]);
+ assert.equal(evolution(rows,[],'2026-01-02',2,'main:cdc',reported)[1].accounts.length,1);
+});

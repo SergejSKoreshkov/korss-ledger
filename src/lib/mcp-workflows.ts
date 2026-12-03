@@ -122,7 +122,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return page(data.holdings.filter(h=>!fields.account||h.account===fields.account)
      .map(({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})=>({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})),from);
  case 'portfolio_history':
-   return page(portfolioHistory(w,fields.account??'',fields.days??90).history,from);
+   return page(portfolioHistory(w,fields.account??'',fields.days??90).history.map(({accounts:_,...point})=>point),from);
  case 'list_transactions':
    return page(data.events.filter(e=>taxDate(e.date).startsWith(String(y))&&(!fields.account||e.account===fields.account)
      &&(!fields.search||[e.description,e.symbol,e.rawKind].some(f=>f.toLowerCase().includes(fields.search!.toLowerCase()))))
