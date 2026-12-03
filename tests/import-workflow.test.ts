@@ -230,3 +230,26 @@ test('uses a wallet credit’s reported native value for portfolio pricing witho
   assert.equal(current.events[0].basisEur,undefined);
   assert.equal(current.tax.income[0].state,'unresolved');
 });
+
+test('unexplained negative investments stay visible but cannot reduce reconstructed value',()=>{
+ const workspace=emptyWorkspace();
+ const rows=parseStatement('account.csv',Buffer.from(
+  'Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+
+  '2026-02-01,ABC,SELL - MARKET,2,100,200,EUR,1\n')).rows;
+ workspace.rows=rows.map(row=>({...row,batchId:'test'}));
+ const data=state(workspace,2026);
+ assert.equal(data.holdings.find(h=>h.key==='stock:ABC')?.value,null);
+ assert.match(data.holdings.find(h=>h.key==='stock:ABC')?.warning??'',/Negative balance/);
+ assert.equal(data.accountValues[0].reconstructed,'200.00');
+});
+
+test('basket rebalance native valuations can price assets without resolving tax treatment',()=>{
+ const workspace=emptyWorkspace();
+ workspace.rows=parseStatement('crypto_basket.csv',Buffer.from(
+  'Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n'+
+  '2026-02-01 10:00:00,Basket rebalance,LINK,2,USD,22,EUR,20,22,finance.crypto_basket.rebalance.credit,\n')).rows.map(row=>({...row,batchId:'test'}));
+ const data=state(workspace,2026);
+ assert.equal(data.holdings[0].value,'20.00');
+ assert.equal(data.holdings[0].provider,'Statement valuation');
+ assert.match(data.groups[0].reason,/Basket rebalance/);
+});

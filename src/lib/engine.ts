@@ -129,7 +129,7 @@ export function calculateYear(events:Event[], year:number, rates:FxValue[], poli
 export function positions(events:Event[]) {
  const balances=new Map<string,{key:string;account:string;quantity:Decimal}>();
  for(const e of events)for(const leg of e.legs){const id=`${e.account}|${leg.asset}`;const item=balances.get(id)||{key:leg.asset,account:e.account,quantity:D(0)};item.quantity=item.quantity.plus(leg.quantity);balances.set(id,item);}
- return [...balances.values()].filter(b=>b.quantity.abs().gt('0.0000000001')).map(b=>({...b,quantity:b.quantity.toFixed(),warning:b.quantity.lt(0)?'Negative balance: missing history or a corporate action needs review.':null}));
+ return [...balances.values()].filter(b=>b.quantity.abs().gt('0.0000000001')).map(b=>({...b,quantity:b.quantity.toFixed(),warning:b.quantity.lt(0)&&!b.key.startsWith('cash:')?'Negative balance: missing history or a corporate action needs review.':null}));
 }
 export const defaultCategories = ['Groceries','Dining','Transport','Shopping','Subscriptions','Housing','Health','Travel','Entertainment','Collectibles','Fees','Other'];
 export const defaultCategoryMatches:Record<string,string[]> = {

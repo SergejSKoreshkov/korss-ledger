@@ -25,3 +25,28 @@ test('card negative means expense, transfers are not spending',()=>{const e=norm
 test('XML external entity payload rejected',()=>assert.throws(()=>parseStatement('bad.xml',Buffer.from('<!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><a>&x;</a>'))));
 test('tiny staking units preserved',()=>assert.equal(positions([event({legs:[{asset:'crypto:ETH',quantity:'0.000000000001'}]}),event({legs:[{asset:'crypto:ETH',quantity:'0.000000000101'}]})])[0].quantity,'0.000000000102'));
 test('VID XML splits crypto, uses V, omits calculated tax and document id',()=>{const r=calculateYear([...pair('stock','100','200'),...pair('crypto','100','200')],2026,[]);const xml=exportDk(r,{personalCode:'00000000000',name:'A & B',email:'a@example.com',phone:'123'},null);const d=new XMLParser().parse(xml).DokDKv6;assert.equal(d.IenakumiTikaiVirtualasValutas.Tabula.R.IenVeids,'V');assert.equal(d.IenakumiIznemotVirtualasValutas.Tabula.R.IzdKapIegade,100);assert.equal(d.NodoklisKopa,undefined);assert.equal(d.Id,undefined);});
+
+test('foreign card purchases and refunds reconcile in the stated wallet currency',()=>{
+ const rows=parseStatement('card_fx.csv',Buffer.from(csv.split('\n')[0]+'\n'+
+  '2026-01-02 12:00:00,Merchant,BYN,-40,EUR,-12,EUR,-12,-14,,\n'+
+  '2026-01-03 12:00:00,Refund,BYN,20,EUR,6,EUR,6,7,,\n'+
+  '2026-01-04 12:00:00,Card top-up,EUR,20,SOL,1,EUR,20,22,,\n')).rows;
+ const events=normalize(rows);
+ assert.deepEqual(events.map(e=>e.legs),[[{asset:'cash:EUR',quantity:'-12'}],[{asset:'cash:EUR',quantity:'6'}],[{asset:'cash:EUR',quantity:'20'}]]);
+ assert.equal(expenseSummary(events,2026,{},[]).total,'6.00');
+ assert.equal(positions(events)[0].warning,null);
+});
+
+test('ambiguous P&L remains linked evidence without duplicating a broker sale',()=>{
+ const rows=normalize([
+  ...[101,102].map((total,i)=>({format:'revolut-account' as const,scope:'main',line:i,fingerprint:'sale-'+i,data:{
+   Date:'2026-03-01',Ticker:'XYZ',Type:'SELL - MARKET',Quantity:'1','Price per share':String(total),'Total Amount':String(total),Currency:'EUR'
+  }})),
+  {format:'revolut-pnl',scope:'main',line:9,fingerprint:'lot',data:{
+   'Date sold':'2026-03-01','Date acquired':'2025-03-01',Symbol:'XYZ',_section:'sales',Currency:'EUR',Quantity:'2','Gross proceeds':'203','Cost basis':'150'
+  }}
+ ]);
+ assert.equal(rows.length,2);
+ assert.ok(rows.every(e=>e.sourceIds.includes('lot')&&e.warnings.some(w=>w.includes('multiple account transactions'))));
+ assert.equal(calculateYear(rows,2026,[]).lines.length,2);
+});

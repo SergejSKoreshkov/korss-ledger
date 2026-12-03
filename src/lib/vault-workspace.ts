@@ -312,7 +312,7 @@ export function statementPrices(events: Event[], rates: FxValue[]): PricePoint[]
       }
       continue;
     }
-    if(!['BUY','SELL'].includes(event.kind)||D(event.quantity).lte(0))continue;
+    if(!['BUY','SELL'].includes(event.kind)||D(event.quantity).lte(0)||!event.legs.some(leg=>leg.asset===key))continue;
     const value = rate && D(rate).gt(0) ? D(event.gross).div(rate) : event.valueEur ? D(event.valueEur) : null;
     if (!value || value.lte(0)) continue;
     prices.set(id,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
@@ -375,7 +375,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     const chosen = eurCash ? '1' : fallback?.price ?? configured;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
-      value: chosen ? D(position.quantity).mul(chosen).toFixed(2) : null,
+      value: chosen && !position.warning ? D(position.quantity).mul(chosen).toFixed(2) : null,
       provider: eurCash ? 'EUR' : fallback?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
       asOf: fallback?.day ?? (setting?.provider === 'manual' ? setting.priceDate : quote?.asOf),
       estimated: fallback?.source.startsWith('Statement ')??false,

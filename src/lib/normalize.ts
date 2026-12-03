@@ -39,7 +39,14 @@ function cryptoEvent(row: SourceRow): Event {
   e.assetClass='cash';e.symbol=r.Currency;e.currency=r.Currency;e.gross=qty.toFixed();e.valueEur=r.Currency==='EUR'?qty.toFixed():e.valueEur;
   const topup=/top.?up|->|\btransfer\b/i.test(e.description) && amount.isPositive();
   e.kind=topup?'INTERNAL':amount.isNegative()?'EXPENSE':'REFUND';
-  e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];
+  // Card rows can identify both a purchase currency and its wallet settlement.
+  const settlementCurrency=r['To Currency'];
+  const settlement=D(num(r['To Amount']));
+  const settled=settlementCurrency&&settlementCurrency!==r.Currency&&settlementCurrency===native&&
+   r['To Amount']&&!settlement.isZero()&&settlement.isNegative()===amount.isNegative()&&
+   settlement.abs().eq(D(num(r['Native Amount'])).abs());
+  e.legs=[{asset:'cash:'+(settled?settlementCurrency:r.Currency),quantity:(settled?settlement:amount).toFixed()}];
+  if(settled&&settlementCurrency==='EUR')e.valueEur=settlement.abs().toFixed();
   if(/crypto\.com/i.test(e.description)) e.warnings.push('Possible Rips purchase: match to a buyback before setting tax treatment.');
   return e;
  }
@@ -75,15 +82,18 @@ function cryptoEvent(row: SourceRow): Event {
  } else {
   e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];e.warnings=['Unclassified transaction: review before using this year for filing.'];
  }
- if(e.assetClass==='crypto'&&['REWARD','CASHBACK','TRANSFER_IN','TRANSFER_OUT'].includes(e.kind)&&isFiat(native)&&qty.gt(0)&&D(e.gross).gt(0)){
-  e.statementValuation={at:e.date,currency:native,price:D(e.gross).div(qty).toFixed()};
+ const nativeValue=D(num(r['Native Amount'])).abs();
+ const hasStatementValue=['REWARD','CASHBACK','TRANSFER_IN','TRANSFER_OUT'].includes(e.kind)||
+  k==='finance.crypto_basket.rebalance.credit'||k==='finance.crypto_basket.rebalance.debit';
+ if(hasStatementValue&&isFiat(native)&&qty.gt(0)&&nativeValue.gt(0)){
+  e.statementValuation={at:e.date,currency:native,price:nativeValue.div(qty).toFixed()};
  }
  return e;
 }
 function stockEvent(row: SourceRow): Event {
  const e=base(row),r=row.data;const total=D(num(r['Total Amount'])),quantity=D(num(r.Quantity));
  e.quantity=quantity.abs().toFixed();e.gross=total.abs().toFixed();e.currency=r.Currency;e.assetClass='stock';
- const key=assetKey('stock',e.symbol),cash=assetKey('cash',e.currency);
+ const key=assetKey('stock',e.symbol),cash='cash:'+e.currency;
  if(r.Type.startsWith('BUY')) {
   e.kind='BUY'; const price=num(r['Price per share']);const gross=quantity.mul(price);e.gross=gross.toFixed();e.fee=DecimalMax(total.abs().minus(gross),D(0));
   e.legs=[{asset:key,quantity:quantity.toFixed()},{asset:cash,quantity:total.abs().neg().toFixed()}];
@@ -116,7 +126,21 @@ export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue>
  }
  for(const group of groups.values()) {
   const first=group[0],r=first.data,sym=alias(r.Symbol),sale=r._section==='sales';
-  let e=events.find(e=>e.account===`${first.scope}:revolut` && e.symbol===sym && e.date.slice(0,10)===(r['Date sold']||r.Date) && e.kind===(sale?'SELL':'DIVIDEND'));
+  const matches=events.filter(e=>e.account===`${first.scope}:revolut` && e.symbol===sym && e.date.slice(0,10)===(r['Date sold']||r.Date) && e.kind===(sale?'SELL':'DIVIDEND'));
+  let e=matches.length===1?matches[0]:undefined;
+  if(sale&&matches.length>1){
+   const quantity=group.reduce((sum,g)=>sum.plus(num(g.data.Quantity)),D(0));
+   const exact=matches.filter(match=>D(match.quantity).eq(quantity));
+   if(exact.length===1)e=exact[0];
+  }
+  if(!e&&matches.length){
+   // Keep ambiguous P&L as evidence on the provider entries without counting another sale.
+   for(const match of matches){
+    match.warnings.push('P&L record matches multiple account transactions. Verify the execution before reconciling lots.');
+    match.sourceIds.push(...group.map(g=>g.fingerprint));
+   }
+   continue;
+  }
   if(!e) {e=base(first);e.kind=sale?'SELL':'DIVIDEND';e.warnings=['P&L record has no matching account transaction. Import the full account history.'];events.push(e);}
   e.sourceIds.push(...group.map(g=>g.fingerprint));e.country=r.Country;e.currency=r.Currency;
   if(sale) {
