@@ -12,6 +12,7 @@
 | Bank ISO 20022 CAMT.053 XML | Posted debits and credits | Account identity comes from the statement. A batch is split only when its item amounts are in the booked currency and reconcile to the total. |
 | Original Latvian Swedbank CSV | Booked debit and credit transactions, statement balances | Reuses a tracked bank account by account number. Opening, turnover and closing records are checked separately. The latest statement balance and any later transactions contribute to the portfolio. |
 | Bank CSV | Posted debits and credits | Headers are Date, Description, Amount and Currency. Optional Account and Reference support matching. Optional Kind accepts expense, income, transfer or refund. |
+| Historical closing-price CSV | Dated instrument prices | Supply Instrument, Date, Close and Currency. For a single-instrument OHLC export, use a name like `stock-TEST-USD.csv`. The unadjusted Close is used. Importing prices adds price evidence without creating trades or changing tax calculations. |
 | PNG/JPEG screenshots | Evidence only | A staking balance and cumulative earnings on screen can include quantities already present in CSVs. No amounts imported from screenshots. |
 
 Source rows retain account scope, file association, row reference and original fields. Repeated identical records in one statement have distinct occurrence numbers. Reimports of equivalent rows share fingerprints within account and format. Changed values across broker exports can require manual reconciliation. Unsupported PDFs and Revolut daily bank account exports require a new adapter.

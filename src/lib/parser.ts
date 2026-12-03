@@ -2,6 +2,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import {marketCsv} from './market-import';
 import {bankCsv, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
@@ -26,6 +27,8 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
   else if (/^crypto_/i.test(filename)) format = 'cdc-crypto';
   else throw new Error('Keep the original Crypto.com filename prefix: crypto_, cash_, or card_. Their headers are identical.');
  } else {
+  const prices = marketCsv(csv,filename);
+  if(prices)return statementRows(prices,'market-prices',scope);
   const swedbank = swedbankCsv(csv);
   if (swedbank) {
    const parsed = statementRows(swedbank.transactions.map(item=>item.data),'bank-swedbank',scope);
@@ -59,7 +62,7 @@ function statementRows(data: Row[], format: Format, scope: string): ParsedFile {
   const content = JSON.stringify(item);
   const occurrence = (seen.get(content) ?? 0) + 1;
   seen.set(content, occurrence);
-  return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (format==='bank-csv'?2:1), data: item};
+  return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (format==='bank-csv'||format==='market-prices'?2:1), data: item};
  });
  const dates = rows.map(row=>row.data.Date).sort();
  return {format, rows, summary:{rows:rows.length,from:dates[0]??null,to:dates.at(-1)??null}, warnings:[]};

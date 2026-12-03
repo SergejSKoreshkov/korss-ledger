@@ -1,4 +1,4 @@
-export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'bank-swedbank' | 'bank-csv' | 'bank-camt' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
+export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'market-prices' | 'bank-swedbank' | 'bank-csv' | 'bank-camt' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
 export type Row = Record<string, string>;
 export type SourceRow = { fingerprint: string; format: Format; scope: string; line: number; data: Row };
 export type ParsedFile = { format: Format; rows: SourceRow[]; summary: Record<string, unknown>; warnings: string[] };
@@ -8,7 +8,7 @@ export type BrokerLot = { acquired: string; quantity: string; cost: string; curr
 export type Event = {
  id: string; account: string; date: string; kind: Kind; description: string; symbol: string; assetClass: 'stock'|'crypto'|'cash';
  quantity: string; currency: string; gross: string; fee: string; valueEur: string | null; legs: Leg[];
- sourceIds: string[]; warnings: string[]; rawKind: string; lots?: BrokerLot[]; country?: string; withholding?: string; basisEur?: string; treatment?: string;
+ sourceIds: string[]; warnings: string[]; rawKind: string; execution?: {at:string; currency:string; price:string}; statementValuation?: {at:string; currency:string; price:string}; lots?: BrokerLot[]; country?: string; withholding?: string; basisEur?: string; treatment?: string;
 };
 export type ReviewValue = { kind?: string|null; basisEur?: string|null; receivedAt?: string|null; treatment?: string|null; note: string };
 export type FxValue = { date: string; currency: string; unitsPerEur: string; verified: boolean; source: string };

@@ -2,6 +2,7 @@ import {discover} from './catalog';
 import {identifyRows} from './duplicates';
 import {calculateYear, defaultCategories, expenseSummary, positions} from './engine';
 import {D, taxDate} from './money';
+import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
 import type {PricePoint} from './price-history';
 import {bankAccountKey, normalize} from './normalize';
@@ -153,6 +154,10 @@ function readImport(batch: ImportBatch) {
 export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[]) {
   const sha256 = hash(bytes);
   let parsed = parseStatement(filename, bytes, scope);
+  if(parsed.format==='market-prices'&&scope!=='market'){
+    scope='market';
+    parsed=parseStatement(filename,bytes,scope);
+  }
   if (parsed.format.startsWith('bank-')) {
     const accounts = new Set([...parsed.rows.map(row=>row.data.Account),...balancesIn(parsed.summary.bankBalances).map(balance=>balance.account)].filter(Boolean));
     if(accounts.size===1){
@@ -292,13 +297,24 @@ export function registryAccounts(workspace: VaultWorkspace, events: Event[]) {
 export function statementPrices(events: Event[], rates: FxValue[]): PricePoint[] {
   const fx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
   const prices = new Map<string,PricePoint>();
-  for (const event of events) {
-    if (event.assetClass==='cash'||!['BUY','SELL'].includes(event.kind)||!event.symbol||D(event.quantity).lte(0)) continue;
-    const day = taxDate(event.date), key = event.assetClass+':'+event.symbol;
-    const rate = event.currency==='EUR' ? '1' : fx.get(day+'|'+event.currency);
+  const observedAt=(event:Event)=>event.execution?.at??event.statementValuation?.at??event.date;
+  for (const event of [...events].sort((a,b)=>observedAt(a).localeCompare(observedAt(b)))) {
+    if (event.assetClass==='cash'||!event.symbol) continue;
+    const day = taxDate(observedAt(event)), key = event.assetClass+':'+event.symbol, id=key+'|'+day;
+    const observation=event.execution??event.statementValuation;
+    const currency=observation?.currency??event.currency;
+    const rate = currency==='EUR' ? '1' : fx.get(day+'|'+currency);
+    if(observation){
+      const source=event.execution?'Statement execution':'Statement valuation';
+      if(rate&&D(rate).gt(0)&&(event.execution||prices.get(id)?.source!=='Statement execution')){
+        prices.set(id,{key,day,price:D(observation.price).div(rate).toFixed(),source});
+      }
+      continue;
+    }
+    if(!['BUY','SELL'].includes(event.kind)||D(event.quantity).lte(0))continue;
     const value = rate && D(rate).gt(0) ? D(event.gross).div(rate) : event.valueEur ? D(event.valueEur) : null;
     if (!value || value.lte(0)) continue;
-    prices.set(key+'|'+day,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
+    prices.set(id,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
   }
   return [...prices.values()];
 }
@@ -327,7 +343,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
-  const referencePrices = statementPrices(events, rates);
+  const observations=[...statementPrices(events,rates),...cashPrices(rates),...importedPrices(rows,rates)];
+  const referencePrices=[...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const latestReferences = new Map<string,PricePoint>();
   for (const point of referencePrices) {
     const prior = latestReferences.get(point.key);
@@ -352,15 +369,16 @@ export function state(workspace: VaultWorkspace, year: number) {
     const eurCash = position.key === 'cash:EUR';
     const configured = setting?.provider==='manual' ? setting.manualPrice : quote?.priceEur;
     const reference = latestReferences.get(position.key);
-    const fallback = !configured && !eurCash ? reference : undefined;
-    const chosen = eurCash ? '1' : configured ?? fallback?.price;
+    const configuredOn=setting?.provider==='manual'?setting.priceDate:quote?.asOf.slice(0,10);
+    const fallback = !eurCash && reference && (!configured || !!configuredOn && !reference.source.startsWith('Statement ') && reference.day>configuredOn) ? reference : undefined;
+    const chosen = eurCash ? '1' : fallback?.price ?? configured;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
       value: chosen ? D(position.quantity).mul(chosen).toFixed(2) : null,
       provider: eurCash ? 'EUR' : fallback?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
       asOf: fallback?.day ?? (setting?.provider === 'manual' ? setting.priceDate : quote?.asOf),
-      estimated: !!fallback,
-      stale: !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
+      estimated: fallback?.source.startsWith('Statement ')??false,
+      stale: !fallback && !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
     };
   });
   const recorded = new Map((workspace.accountValuations??[]).map(item=>[item.account,item]));

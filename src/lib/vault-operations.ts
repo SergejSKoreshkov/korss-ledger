@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {csv} from './csv';
 import {categoryMatchText} from './engine';
-import {evolution, priceGrowth} from './evolution';
+import {evolution, includesInvestmentAccount, priceGrowth} from './evolution';
 import {taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
 import {exportDk} from './vid';
@@ -177,6 +177,17 @@ async function syncPublicFx(workspace: VaultWorkspace, events: Event[], year: nu
     if (Number(date.slice(0, 4)) <= year && event.currency !== 'EUR' && ['BUY','SELL','DIVIDEND','DEPOSIT','WITHDRAWAL','REWARD','CASHBACK','EXPENSE','REFUND'].includes(event.kind)) {
       needs.set(date + '|' + event.currency, {date, currency: event.currency});
     }
+    const observation=event.execution??event.statementValuation;
+    if(observation&&observation.currency!=='EUR'){
+      const observationDay=taxDate(observation.at);
+      const currency=observation.currency;
+      if(Number(observationDay.slice(0,4))<=year)needs.set(observationDay+'|'+currency,{date:observationDay,currency});
+    }
+  }
+  for(const row of workspace.rows){
+    if(row.format!=='market-prices')continue;
+    const {Date:date,Currency:currency}=row.data;
+    if(currency!=='EUR'&&Number(date.slice(0,4))<=year)needs.set(date+'|'+currency,{date,currency});
   }
   const known = new Set(workspace.rates.filter(rate=>rate.verified).map(rate=>rate.date+'|'+rate.currency));
   const missing = [...needs.values()].filter(item => !known.has(item.date+'|'+item.currency));
@@ -210,8 +221,11 @@ async function syncPublicFx(workspace: VaultWorkspace, events: Event[], year: nu
 }
 
 export function portfolioHistory(workspace: VaultWorkspace, account: string, days: number) {
-  const end = shiftDay(taxDate(new Date().toISOString()), -1);
-  const first = shiftDay(end, 1 - days);
+  const today=taxDate(new Date().toISOString());
+  const reported=(workspace.accountValuations??[]).filter(item=>includesInvestmentAccount(item.account,account))
+    .map(item=>({account:item.account,day:item.recordedOn,amountEur:item.amountEur}));
+  const end=reported.some(item=>item.day===today)?today:shiftDay(today,-1);
+  const first=shiftDay(end,1-days);
   const current = state(workspace, Number(end.slice(0, 4)));
   const ids = new Map(current.assets.map(asset => [instrumentId(asset.key, asset.provider, asset.provider === 'manual' ? null : asset.providerId), asset.key]));
   const configured = workspace.prices.flatMap(item => {
@@ -222,8 +236,12 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, day
   const points = [...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const held = new Set(current.holdings.filter(item => account ? item.account === account : /:(revolut|cdc)$/.test(item.account)).map(item => item.key));
   return {
-    history: evolution(current.events, points, end, days, account),
-    growth: [...held].sort().map(key => ({key, change: priceGrowth(points.filter(point => point.key === key), first, end)}))
+    history: evolution(current.events, points, end, days, account, reported),
+    growth: [...held].sort().map(key => {
+      const instrument=points.filter(point=>point.key===key);
+      const closing=priceGrowth(instrument.filter(point=>point.source==='Imported close'),first,end);
+      return {key,change:closing??priceGrowth(instrument,first,end)};
+    })
   };
 }
 

@@ -75,6 +75,9 @@ function cryptoEvent(row: SourceRow): Event {
  } else {
   e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];e.warnings=['Unclassified transaction: review before using this year for filing.'];
  }
+ if(e.assetClass==='crypto'&&['REWARD','CASHBACK','TRANSFER_IN','TRANSFER_OUT'].includes(e.kind)&&isFiat(native)&&qty.gt(0)&&D(e.gross).gt(0)){
+  e.statementValuation={at:e.date,currency:native,price:D(e.gross).div(qty).toFixed()};
+ }
  return e;
 }
 function stockEvent(row: SourceRow): Event {
@@ -95,12 +98,16 @@ function stockEvent(row: SourceRow): Event {
  else if(r.Type.startsWith('TRANSFER FROM')) {e.kind='INTERNAL';}
  else if(r.Type==='RETURN OF CAPITAL') {e.kind='CORPORATE';e.legs=[{asset:cash,quantity:total.toFixed()}];e.warnings=['Return of capital: verify tax treatment and adjust remaining basis if applicable.'];}
  else {e.kind='CORPORATE';e.legs=[{asset:key,quantity:quantity.toFixed()}];e.warnings=['Corporate action: verify lot quantities and basis allocation.'];}
+ if((e.kind==='BUY'||e.kind==='SELL')&&e.symbol&&quantity.abs().gt(0)){
+  const price=D(num(r['Price per share'])).abs();
+  if(price.gt(0))e.execution={at:e.date,currency:e.currency,price:price.toFixed()};
+ }
  if(e.currency==='EUR')e.valueEur=e.gross;
  return e;
 }
 function DecimalMax(a: ReturnType<typeof D>,b: ReturnType<typeof D>) {return a.gt(b)?a.toFixed():b.toFixed();}
 export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue> = {}): Event[] {
- const main=rows.filter(r=>r.format!=='revolut-pnl');
+ const main=rows.filter(r=>r.format!=='revolut-pnl'&&r.format!=='market-prices');
  const events=main.map(r=>r.format==='revolut-account'?stockEvent(r):r.format.startsWith('bank-')?bankEvent(r):cryptoEvent(r));
  const pnl=rows.filter(r=>r.format==='revolut-pnl');const groups=new Map<string,SourceRow[]>();
  for(const row of pnl) {

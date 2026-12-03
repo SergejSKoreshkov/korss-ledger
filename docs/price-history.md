@@ -9,3 +9,5 @@ The chart replays positions from statement history and values them using dated o
 Daily entry and investment analysis share the ledger with the yearly Latvian tax workspace. Market prices are kept out of the DK calculation. The export remains a draft for review in EDS. Historical tax FX and acquisition cost evidence are handled independently.
 
 References: [CoinGecko market chart](https://docs.coingecko.com/reference/coins-id-market-chart), [Alpha Vantage daily series](https://www.alphavantage.co/documentation/#daily), [Frankfurter FX](https://frankfurter.dev/v1/).
+
+Evolution replays each investment account independently and adds the accounts to obtain the portfolio value. The chart uses the latest observation available on or before each day. Earlier observations can carry forward as estimates until a newer observation arrives. A provider-reported account total replaces that account's reconstructed value on the recorded date. Import dated closing prices for finer-grained history and period growth. Foreign closes use verified exchange rates on their corresponding dates.

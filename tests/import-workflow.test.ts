@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commitImport, emptyWorkspace, previewImport, state} from '../src/lib/vault-workspace';
-import {workspaceActions} from '../src/lib/vault-operations';
+import {commitImport, deleteImport, emptyWorkspace, previewImport, state} from '../src/lib/vault-workspace';
+import {portfolioHistory, workspaceActions} from '../src/lib/vault-operations';
 import type {ClientVault} from '../src/lib/vault-client';
 import {parseStatement} from '../src/lib/parser';
+import {taxDate} from '../src/lib/money';
+import {shiftDay} from '../src/lib/price-history';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -162,4 +164,69 @@ test('uses a reported account balance once without changing the reconstructed ho
   assert.deepEqual(updated.tax,before.tax);
   await api('account/valuation/remove',{account});
   assert.equal(state(workspace,2026).statistics.portfolioValue,'19.00');
+});
+
+test('imports market closes into held assets without creating trades or changing tax',()=>{
+  const {workspace,add}=fixture();
+  const today=taxDate(new Date().toISOString());
+  const first=shiftDay(today,-6);
+  const later=shiftDay(today,-2);
+  const year=Number(later.slice(0,4));
+  add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+first+',TEST,BUY,2,45,91,EUR,1\n');
+  const before=state(workspace,year);
+  const history=add('closes.csv','Instrument,Date,Close,Currency\nstock:TEST,'+first+',50,USD\nstock:TEST,'+later+',75,USD\nstock:UNHELD,'+later+',10,EUR\n');
+  assert.equal(state(workspace,year).holdings.find(item=>item.key==='stock:TEST')?.price,'45');
+  workspace.rates.push(...[first,later].map(date=>({date,currency:'USD',unitsPerEur:'1.25',verified:true,source:'Test FX'})));
+  const after=state(workspace,year);
+  assert.deepEqual(after.events,before.events);
+  assert.deepEqual(after.tax,before.tax);
+  assert.equal(after.holdings.find(item=>item.key==='stock:TEST')?.price,'60');
+  assert.equal(after.holdings.find(item=>item.key==='stock:TEST')?.provider,'Imported close');
+  assert.equal(after.holdings.some(item=>item.key==='stock:UNHELD'),false);
+  assert.deepEqual(portfolioHistory(workspace,'main:revolut',30).growth.find(item=>item.key==='stock:TEST')?.change,
+    {start:first,end:later,percent:'50.00'});
+  deleteImport(workspace,history.id);
+  assert.equal(state(workspace,year).holdings.find(item=>item.key==='stock:TEST')?.price,'45');
+});
+
+test('retains the original execution date when the Revolut tax receipt date is reviewed',async()=>{
+  const {workspace,add,api}=fixture();
+  add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-03,TEST,BUY,2,45,90,EUR,1\n2026-02-01,TEST,SELL,1,55,55,EUR,1\n');
+  const initial=state(workspace,2026);
+  const sale=initial.events.find(item=>item.kind==='SELL')!;
+  await api('review',{eventId:sale.id,treatment:'reviewed',receivedAt:'2026-02-03',note:'Broker receivable was confirmed'});
+  const reviewed=state(workspace,2026);
+  assert.equal(reviewed.events.find(item=>item.id===sale.id)?.date.slice(0,10),'2026-02-03');
+  assert.equal(reviewed.referencePrices.find(item=>item.price==='55')?.day,'2026-02-01');
+});
+
+test('applies verified FX to foreign cash holdings and does not invent an FX rate',()=>{
+  const {workspace,add}=fixture();
+  add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-03,,CASH TOP-UP,,,100,USD,\n');
+  const cash=()=>state(workspace,2026).holdings.find(item=>item.key==='cash:USD');
+  assert.equal(cash()?.price,null);
+  workspace.rates.push({date:'2026-01-03',currency:'USD',unitsPerEur:'1.25',verified:true,source:'Test FX'});
+  assert.equal(cash()?.value,'80.00');
+  assert.equal(cash()?.provider,'Verified FX');
+});
+
+test('requires a currency for named OHLC price files and rejects conflicting closes',()=>{
+  const prices='Date,Open,High,Low,Close,Adj Close,Volume\n2026-01-03,3,7,2,5,4,10\n';
+  assert.throws(()=>parseStatement('TEST.csv',bytes(prices)),/single-instrument/);
+  const parsed=parseStatement('stock-TEST-USD.csv',bytes(prices));
+  assert.equal(parsed.rows[0].data.Close,'5');
+  assert.equal(parsed.rows[0].data.Currency,'USD');
+  assert.throws(()=>parseStatement('prices.csv',bytes('Instrument,Date,Close,Currency\nstock:TEST,2026-01-03,5,EUR\nstock:TEST,2026-01-03,6,EUR\n')),/Conflicting closing prices/);
+});
+
+test('uses a wallet credit’s reported native value for portfolio pricing without treating it as acquisition cost',()=>{
+  const {workspace,add}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_sample.csv',header+'2026-01-03 12:00:00,Reward,TEST,4,,,EUR,20,22,promotion_reward,\n');
+  const current=state(workspace,2026);
+  assert.equal(current.holdings[0].value,'20.00');
+  assert.equal(current.holdings[0].provider,'Statement valuation');
+  assert.equal(current.holdings[0].estimated,true);
+  assert.equal(current.events[0].basisEur,undefined);
+  assert.equal(current.tax.income[0].state,'unresolved');
 });
