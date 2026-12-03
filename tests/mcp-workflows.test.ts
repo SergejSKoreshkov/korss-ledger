@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {emptyWorkspace,state} from '../src/lib/vault-workspace';
+import {runTool,writesTool,listTools} from '../src/lib/mcp-tools';
+
+const source='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n2026-03-01 10:00:00,Synthetic staking reward,ETH,0.1,,,EUR,20,22,promotion_reward,\n2026-03-02 10:00:00,Synthetic staking reward,ETH,0.1,,,EUR,21,23,promotion_reward,\n';
+const request={filename:'crypto_synthetic.csv',contents:source,scope:'main'};
+test('MCP can preview a statement, approve import, inspect its evidence and apply a draft review',async()=>{
+ const w=emptyWorkspace();
+ w.mcpPermissions=['preview_statement_import','apply_statement_import','list_review_groups','list_review_items','transaction_evidence','preview_review_group','apply_review_group'];
+ assert.equal(listTools(w).find(t=>t.name==='apply_statement_import')?.annotations.readOnlyHint,false);
+ assert.equal(writesTool('apply_review_group'),true);
+ const preview=await runTool(w,'preview_statement_import',request,()=>assert.fail()) as {token:string};
+ assert.equal(w.rows.length,0);
+ await assert.rejects(async()=>runTool(w,'apply_statement_import',{...request,token:'a'.repeat(64)},()=>assert.fail()),/stale/);
+ await assert.rejects(async()=>runTool(w,'apply_statement_import',{...request,token:preview.token},()=>false),/declined/);
+ await runTool(w,'apply_statement_import',{...request,token:preview.token},()=>true);
+ assert.equal(w.rows.length,2);
+ const groups=await runTool(w,'list_review_groups',{year:2026},()=>assert.fail()) as {items:{groupId:string;count:number}[]};
+ const groupId=groups.items[0].groupId;
+ const items=await runTool(w,'list_review_items',{year:2026,groupId},()=>assert.fail()) as {items:{eventId:string}[]};
+ const eventId=items.items[0].eventId;
+ const evidence=await runTool(w,'transaction_evidence',{year:2026,eventId},()=>assert.fail()) as {rows:{items:{fields:Record<string,string>}[]}};
+ assert.equal(evidence.rows.items[0].fields['Native Amount'],'20');
+ const decision={year:2026,groupId,treatment:'income',note:'Synthetic provider reward noted'};
+ const dry=await runTool(w,'preview_review_group',decision,()=>assert.fail()) as {token:string;count:number};
+ assert.equal(dry.count,2);
+ await assert.rejects(async()=>runTool(w,'apply_review_group',{...decision,note:'Changed decision text',token:dry.token},()=>assert.fail()),/stale/);
+ await assert.rejects(async()=>runTool(w,'apply_review_group',{...decision,token:dry.token},()=>false),/declined/);
+ assert.equal(state(w,2026).groups.length,1);
+ await runTool(w,'apply_review_group',{...decision,token:dry.token},()=>true);
+ assert.equal(state(w,2026).groups.length,0);
+ assert.equal(w.reviews.length,2);
+ w.mcpPermissions=w.mcpPermissions.filter(s=>s!=='transaction_evidence');
+ assert.throws(()=>runTool(w,'transaction_evidence',{year:2026,eventId},()=>false),/denied/);
+});

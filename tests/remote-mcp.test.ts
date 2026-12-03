@@ -11,7 +11,7 @@ test('public discovery and authenticated execution have distinct boundaries',asy
  const metadata=await (await remote(new NextRequest(endpoint),'resource')).json();
  assert.equal(metadata.resource,endpoint);
  const list=await (await rpc('tools/list')).json();
- assert.equal(list.result.tools.length,4);
+ assert.ok(list.result.tools.length>4);
  for(const tool of list.result.tools)assert.deepEqual(tool.securitySchemes,[{type:'oauth2',scopes:[tool.name]}]);
  const denied=await rpc('tools/call',{name:'portfolio_summary',arguments:{}});
  assert.equal(denied.status,401);

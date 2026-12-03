@@ -48,3 +48,20 @@ Korss Ledger provides a Node 24 stdio MCP server for desktop clients that can la
 - A trusted desktop assistant receives plaintext tool results and can pass them to its model provider. Grant only the fields needed for a task. Disconnect or leave Settings to end polling; clear individual permissions to deny subsequent calls. To replace the pairing key, disconnect and restart the desktop server with a fresh key.
 
 Protocol references: [stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [tool discovery and invocation](https://modelcontextprotocol.io/specification/2025-11-25/server/tools), [security and scope minimization](https://modelcontextprotocol.io/docs/2025-11-25/tutorials/security/security_best_practices).
+
+## Tool permissions and workflows
+
+Every tool has a separate opt-in in Ledger. New tools start disabled. In ChatGPT, refresh the plugin's discovered tools after a server update, enable the tool permissions you want in Ledger, and authorize the connection again.
+
+| Workflow | Tools |
+| --- | --- |
+| Find missing data | `workspace_coverage`, `list_accounts`, `list_imports`, `list_holdings`, `portfolio_history` |
+| Inspect transactions | `list_transactions`, `transaction_evidence`, `list_audit_actions` |
+| Review draft taxes | `tax_draft_status`, `list_tax_items`, `review_summary`, `list_review_groups`, `list_review_items`, `preview_review_group`, `apply_review_group`, `preview_review_item`, `apply_review_item` |
+| Organize spending | `spending_summary`, `merchant_review`, `preview_spending_category`, `apply_spending_category`, `add_merchant_rule`, `create_spending_category` |
+| Maintain accounts and statements | `link_vid_account`, `record_daily_activity`, `preview_statement_import`, `apply_statement_import` |
+| Read portfolio totals | `portfolio_summary` |
+
+For a tax review, list groups, page through items, and fetch evidence for specific events. Preview the intended treatment with an evidence note. Pass the same input and returned token to the corresponding apply tool and approve the prompt in the unlocked Ledger tab. A changed decision or changed records require a fresh preview. Every write displays a confirmation in Ledger. Tax changes affect the draft.
+
+Statement tools accept small CSV or XML payloads up to 16,000 UTF-8 bytes. Use Statements in Ledger for larger files. List tools return 20 items per request where pagination applies. Continue with the returned offset. Evidence access returns selected statement fields, including private transaction descriptions when present. Credentials, full vault downloads, bulk deletion, bank payments and filing are outside the MCP interface.

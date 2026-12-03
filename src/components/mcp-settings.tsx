@@ -1,7 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {channelKey,decryptMessage,encryptMessage} from '../lib/mcp-channel.mjs';
-import {definitions,listTools,runTool} from '../lib/mcp-tools';
+import {definitions,listTools,runTool,writesTool} from '../lib/mcp-tools';
 import type {ClientVault} from '../lib/vault-client';
 import ChatGptMcp from './chatgpt-mcp';
 
@@ -71,7 +71,7 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
                 controller.signal.throwIfAborted();
                 return runTool(w,name,job.params?.arguments??{},s=>window.confirm(s));
               };
-              const result=name==='add_merchant_rule'?await vault.update(operate):await vault.read(operate);
+              const result=writesTool(name)?await vault.update(operate):await vault.read(operate);
               answer={result:{content:[{type:'text',text:JSON.stringify(result)}]}};
               setStatus('Last used tool: '+name);
             }catch{answer={result:{isError:true,content:[{type:'text',text:'Tool denied, invalid arguments, or operation unavailable.'}]}};}

@@ -1,21 +1,24 @@
 import {z} from 'zod';
 import {categorize,categoryMatchText} from './engine';
 import {state,record,type VaultWorkspace} from './vault-workspace';
+import {runWorkflow,workflowDefinitions} from './mcp-workflows';
 
 const year=z.number().int().min(2000).max(2100);
 const yearArgs=z.strictObject({year});
 const ruleArgs=z.strictObject({merchant:z.string().trim().min(3).max(80),category:z.string().trim().min(1).max(60)});
-export const definitions=[
+export const definitions:{name:string;description:string;schema:z.ZodType;write?:boolean}[]=[
   {name:'review_summary',description:'Read review reasons and counts for a year',schema:yearArgs},
   {name:'portfolio_summary',description:'Read portfolio value in EUR and valuation coverage',schema:z.strictObject({})},
   {name:'merchant_review',description:'Read uncategorized merchant descriptions for a year and available categories',schema:yearArgs.extend({offset:z.number().int().min(0).default(0)})},
-  {name:'add_merchant_rule',description:'Preview and request approval in Ledger for a new merchant category rule',schema:ruleArgs}
+  {name:'add_merchant_rule',description:'Preview and request approval in Ledger for a new merchant category rule',schema:ruleArgs,write:true},
+  ...workflowDefinitions
 ];
+export const writesTool=(name:string)=>definitions.some(d=>d.name===name&&d.write);
 export function allowed(w:VaultWorkspace,name:string){return w.mcpPermissions?.includes(name)===true;}
 export function listTools(w:VaultWorkspace){
-  return definitions.filter(d=>allowed(w,d.name)).map(d=>({name:d.name,description:d.description,inputSchema:z.toJSONSchema(d.schema,{io:'input'}),annotations:{readOnlyHint:d.name!=='add_merchant_rule'}}));
+  return definitions.filter(d=>allowed(w,d.name)).map(d=>({name:d.name,description:d.description,inputSchema:z.toJSONSchema(d.schema,{io:'input'}),annotations:{readOnlyHint:!d.write,destructiveHint:!!d.write,openWorldHint:false}}));
 }
-export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:string)=>boolean){
+export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:string)=>boolean):unknown{
   if(!allowed(w,name))throw Error('Permission denied');
   if(name==='portfolio_summary'){
     z.strictObject({}).parse(args);
@@ -32,7 +35,11 @@ export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:str
     const merchants=Array.from(new Set(data.expenses.rows.filter(x=>x.category==='Other').map(x=>x.description.slice(0,160)))).sort();
     return {categories:data.spendingCategories,merchants:merchants.slice(offset,offset+25),total:merchants.length};
   }
-  if(name!=='add_merchant_rule')throw Error('Unknown tool');
+  if(name!=='add_merchant_rule'){
+    const definition=workflowDefinitions.find(d=>d.name===name);
+    if(!definition)throw Error('Unknown tool');
+    return runWorkflow(w,name,definition.schema.parse(args),approve);
+  }
   const {merchant,category}=ruleArgs.parse(args);
   const match=categoryMatchText(merchant);
   if(match.length<3 || w.rules.some(r=>categoryMatchText(r.contains)===match))throw Error('Merchant alias too short or already configured');

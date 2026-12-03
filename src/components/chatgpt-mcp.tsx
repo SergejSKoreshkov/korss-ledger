@@ -2,7 +2,7 @@
 import {useEffect,useState} from 'react';
 import type {ClientVault} from '../lib/vault-client';
 import {channelKey,decryptMessage,encryptMessage} from '../lib/mcp-channel.mjs';
-import {runTool} from '../lib/mcp-tools';
+import {runTool,writesTool} from '../lib/mcp-tools';
 
 export default function ChatGptMcp({vault,scopes,enabled,onEnd,onActive}:{vault:ClientVault;scopes:string[];enabled:boolean;onEnd:()=>void;onActive:(state:"connecting"|"awaiting"|"active")=>void}){
  const [status,setStatus]=useState('');
@@ -39,7 +39,7 @@ export default function ChatGptMcp({vault,scopes,enabled,onEnd,onActive}:{vault:
            if(Date.now()>=call.expires)throw Error();
            return runTool(w,call.name,call.args,message=>window.confirm(message)&&Date.now()<call.expires&&!abort.signal.aborted);
          }
-         const data=call.name==='add_merchant_rule'?await vault.update(execute):await vault.read(execute);
+         const data=writesTool(call.name)?await vault.update(execute):await vault.read(execute);
          result={content:[{type:'text',text:JSON.stringify(data)}]};
          setStatus('Last ChatGPT tool: '+call.name);
        }catch{result={isError:true,content:[{type:'text',text:'Permission denied, request expired, or operation unavailable.'}]};}
