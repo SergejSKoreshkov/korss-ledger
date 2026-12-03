@@ -1,6 +1,6 @@
 import {discover} from './catalog';
 import {identifyRows} from './duplicates';
-import {calculateYear, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
+import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
@@ -157,7 +157,41 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
   return sourceAccounts;
 }
 
-function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Map<string,string>, rates:Map<string,string>, year:number){
+function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewValue>){
+  const purchases:{event:Event;from:string;to:string}[]=[];
+  const routing=new Map<string,{outgoing:Event[];incoming:Event[];purchases:Event[]}>();
+  for(const event of events){
+    if(event.rawKind!=='bank-swedbank'||reviews[event.id]?.kind)continue;
+    const leg=event.legs.length===1?event.legs[0]:undefined;
+    if(!leg?.asset.startsWith('cash:')||D(leg.quantity).isZero())continue;
+    const description=categoryMatchText(event.description);
+    const outgoing=D(leg.quantity).lt(0);
+    if(outgoing&&description.startsWith('regularais ieguldijums fonda ')){
+      event.kind='INTERNAL';
+      purchases.push({event,from:event.account,to:description.includes('pensiju plans')?'Swedbank pension fund':'Swedbank investment fund'});
+      continue;
+    }
+    const route=description.includes('parskaitijums mikroieguldijuma izpildei');
+    const order=outgoing&&description.startsWith('mikroieguldijums ');
+    if(!route&&!order)continue;
+    const key=[taxDate(event.date),leg.asset,D(leg.quantity).abs().toFixed()].join('|');
+    const group=routing.get(key)??{outgoing:[],incoming:[],purchases:[]};
+    group[order?'purchases':outgoing?'outgoing':'incoming'].push(event);
+    routing.set(key,group);
+  }
+  for(const group of routing.values()){
+    const [debit]=group.outgoing,[credit]=group.incoming,[order]=group.purchases;
+    const linked=group.outgoing.length===1&&group.incoming.length===1&&debit.account!==credit.account;
+    if(linked){debit.kind='INTERNAL';credit.kind='INTERNAL';}
+    for(const event of group.purchases){
+      event.kind='INTERNAL';
+      const from=linked&&group.purchases.length===1&&event===order&&credit.account===order.account?debit.account:event.account;
+      purchases.push({event,from,to:'Swedbank micro-investments'});
+    }
+  }
+  return purchases;
+}
+function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Map<string,string>, rates:Map<string,string>, year:number,bankPurchases:ReturnType<typeof reconcileBankInvestments>){
   const tracked=new Set(accounts.filter(a=>a.regime==='investment'||/:(revolut|cdc)$/.test(a.account)).map(a=>a.account));
   const rows:{eventId:string;day:string;from:string|null;to:string;amountEur:string|null}[]=[];
   const confirmed=events.filter(e=>tracked.has(e.account)&&e.kind==='DEPOSIT');
@@ -182,11 +216,11 @@ function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Ma
     explicit.push({out,into,counterparts});
     for(const item of counterparts)possible.set(item.id,[...possible.get(item.id)??[],out.account]);
   }
-  function include(event:Event,from:string|null,amount:string,currency:string){
+  function include(event:Event,from:string|null,amount:string,currency:string,to=event.account){
     const day=taxDate(event.date);
     if(!day.startsWith(String(year)))return;
     const rate=currency==='EUR'?'1':rates.get(day+'|'+currency);
-    rows.push({eventId:event.id,day,from,to:event.account,amountEur:rate&&D(rate).gt(0)?D(amount).div(rate).toFixed(2):null});
+    rows.push({eventId:event.id,day,from,to,amountEur:rate&&D(rate).gt(0)?D(amount).div(rate).toFixed(2):null});
   }
   for(const e of confirmed){
     const cash=e.legs.find(leg=>leg.asset.startsWith('cash:')&&D(leg.quantity).gt(0));
@@ -199,6 +233,10 @@ function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Ma
   }
   for(const {out,into,counterparts} of explicit){
     if(!counterparts.length&&!tracked.has(out.account))include(into,out.account,into.legs[0].quantity,into.legs[0].asset.slice(5));
+  }
+  for(const {event,from,to} of bankPurchases){
+    const leg=event.legs[0];
+    include(event,from,D(leg.quantity).abs().toFixed(),leg.asset.slice(5),to);
   }
   const sources=new Map<string|null,{total:ReturnType<typeof D>;count:number}>();
   for(const row of rows){
@@ -391,6 +429,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
   for(const event of events){const target=bankTargets.get(event.id);if(target)event.account=target;}
   const fundingSources=reconcileBrokerFunding(events,reviewMap);
+  const bankInvestments=reconcileBankInvestments(events,reviewMap);
   for (const event of events) {
     if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
     const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
@@ -483,7 +522,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}
   };

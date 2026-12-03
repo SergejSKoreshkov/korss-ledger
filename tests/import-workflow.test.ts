@@ -318,3 +318,20 @@ test('investment funding counts a manual transfer and its matching deposit once'
  assert.equal(expenses.total,'0.00');
  assert.deepEqual(investmentFunding.sources.find(x=>x.account==='Checking'),{account:'Checking',count:2,total:'32.00'});
 });
+
+test('attributes Swedbank micro-investment routing to the source and counts direct pension contributions',()=>{
+ const {workspace,add}=fixture();
+ add('swed.csv',[
+  'Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;',
+  'LV00TEST1234;20;03.01.2026;Account holder;Pārskaitījums Mikroieguldījuma izpildei;5,29;EUR;D;991;INB;',
+  'LV00TEST5678;20;03.01.2026;Account holder;Pārskaitījums Mikroieguldījuma izpildei;5,29;EUR;K;992;INB;',
+  'LV00TEST5678;20;03.01.2026;Mikroieguldījums Test Fund;;5,29;EUR;D;993;INB;',
+  'LV00TEST1234;20;03.01.2026;Regulārais ieguldījums fondā SWEDBANK PENSIJU PLĀNS;;50,00;EUR;D;994;INB;'
+ ].join('\n'));
+ const data=state(workspace,2026);
+ assert.equal(data.investmentFunding.total,'55.29');
+ assert.equal(data.investmentFunding.sources.length,1);
+ assert.equal(data.investmentFunding.sources[0].count,2);
+ assert.equal(data.expenses.total,'0.00');
+ assert.equal(data.income.total,'0.00');
+});
