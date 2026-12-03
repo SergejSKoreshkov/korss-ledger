@@ -24,7 +24,7 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
   return <form onSubmit={submit}><h2>{kind==='Expense'&&category?category:'Add '+kind.toLowerCase()}</h2>
     {!category&&<label>Operation<select value={kind} onChange={e=>setKind(e.target.value)}>{['Expense','Income','Transfer'].map(k=><option key={k}>{k}</option>)}</select></label>}
     <label>Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00" required/></label>
-    {kind==='Expense'&&(category?<input name="category" type="hidden" value={category}/>:<label>Category<select name="category" defaultValue="Other">{data.spendingCategories.map(c=><option key={c}>{c}</option>)}</select></label>)}
+    {kind!=='Transfer'&&(kind==='Expense'&&category?<input name="category" type="hidden" value={category}/>:<label>Category<select key={kind} name="category" defaultValue="Other">{(kind==='Income'?data.incomeCategories:data.spendingCategories).map(c=><option key={c}>{c}</option>)}</select></label>)}
     <details open={kind==='Transfer'}><summary>{defaultAccount} · {date} · Edit details</summary>
       <label>{kind==='Transfer'?'From account':'Account'}<input name="account" list="accounts-list" defaultValue={defaultAccount} required/></label>
       <datalist id="accounts-list">{data.accounts.map(a=><option key={a.account} value={a.account}>{a.displayName||accountName(a.account)}</option>)}</datalist>
@@ -78,30 +78,34 @@ export function Accounts({data,save,openImports}:{data:Data;save:Save;openImport
 }
 
 export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:(id:string)=>Promise<boolean>}){
+  const [direction,setDirection]=useState<'spending'|'income'>('spending');
+  const categories=direction==='income'?data.incomeCategories:data.spendingCategories;
   return <section className="panel">
-    <h2>Spending categories and rules</h2>
-    <p>Rules apply to imported spending, including past transactions. A category chosen on an individual transaction takes priority.</p>
+    <h2>Categories and rules</h2>
+    <label>Transaction direction<select value={direction} onChange={event=>setDirection(event.target.value==='income'?'income':'spending')}><option value="spending">Spending</option><option value="income">Income</option></select></label>
+    <p>Rules apply to matching imported transactions, including past transactions. A category chosen on an individual transaction takes priority.</p>
     <form className="inline-form" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
-      if(await save('categories/create',Object.fromEntries(new FormData(form))))form.reset();
+      if(await save('categories/create',{...Object.fromEntries(new FormData(form)),direction}))form.reset();
     }}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>
     <form className="inline-form" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
-      if(await save('categories/rule',Object.fromEntries(new FormData(form))))form.reset();
+      if(await save('categories/rule',{...Object.fromEntries(new FormData(form)),direction}))form.reset();
     }}>
       <label>Matching names, one per line<textarea name="contains" required minLength={2} maxLength={3000} placeholder={'Merchant name\nAlternate statement label'}/></label>
-      <label>Category<select name="category" aria-label="Category for description rule">{data.spendingCategories.map(category=><option key={category}>{category}</option>)}</select></label>
+      <label>Category<select name="category" aria-label="Category for description rule">{categories.map(category=><option key={category}>{category}</option>)}</select></label>
+      <label>Match against<select name="matchMode"><option value="merchant">Merchant name</option><option value="phrase">Full statement description</option></select></label>
       <button>Save matching names</button>
     </form>
-    <details><summary>Built-in matching names</summary><dl>{data.spendingCategories.map(category=><div key={category}><dt>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>
-    {data.rules.map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
+    {direction==='spending'&&<details><summary>Built-in matching names</summary><dl>{categories.map(category=><div key={category}><dt>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>}
+    {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
       event.preventDefault();
-      void save('categories/rule',{contains:rule.contains,...Object.fromEntries(new FormData(event.currentTarget))});
+      void save('categories/rule',{contains:rule.contains,direction,matchMode:rule.matchMode??'legacy',...Object.fromEntries(new FormData(event.currentTarget))});
     }}>
       <strong>{rule.contains}</strong>
-      <label>Category<select name="category" defaultValue={rule.category}>{data.spendingCategories.map(category=><option key={category}>{category}</option>)}</select></label>
+      <label>Category<select name="category" defaultValue={rule.category}>{categories.map(category=><option key={category}>{category}</option>)}</select></label>
       <div><button>Update</button> <button type="button" onClick={()=>void remove(rule.id)}>Remove</button></div>
     </form>)}
   </section>;

@@ -150,20 +150,45 @@ const defaultMatchers = Object.entries(defaultCategoryMatches).flatMap(([categor
  aliases.map(alias=>({category,match:' '+categoryMatchText(alias)+' '}))
 );
 
-export function categorize(description:string,rules:{contains:string;category:string}[]) {
+export type CategoryRule = {contains:string;category:string;direction?:'spending'|'income';matchMode?:'phrase'|'merchant'};
+export const defaultIncomeCategories=['Salary','Dividends','Refunds','Sale','Grants','Awards','Other'];
+export function isBudgetIncome(event:Event){
+ return event.kind==='INCOME'||event.kind==='DIVIDEND';
+}
+export function categorize(description:string,rules:CategoryRule[],direction:'spending'|'income'='spending') {
  const normalized=categoryMatchText(description);
  let best:{category:string;match:string}|undefined;
+ const merchant=categoryMatchText(description.split(' · ',1)[0]);
  for(const rule of rules){
+  if((rule.direction??'spending')!==direction)continue;
   const match=categoryMatchText(rule.contains);
-  if(match&&normalized.includes(match)&&(!best||match.length>best.match.length))best={category:rule.category,match};
+  const target=rule.matchMode==='merchant'?merchant:normalized;
+  const matches=rule.matchMode?(' '+target+' ').includes(' '+match+' '):target.includes(match);
+  if(match&&matches&&(!best||match.length>best.match.length))best={category:rule.category,match};
  }
  if(best)return best.category;
+ if(direction==='income')return 'Other';
  const phrase=' '+normalized+' ';
  return defaultMatchers.find(item=>phrase.includes(item.match))?.category ?? 'Other';
 }
-export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:{contains:string;category:string}[]) {
+export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {
  const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>({eventId:e.id,date:taxDate(e.date),description:e.description,category:overrides[e.id]||categorize(e.description,rules),amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null}));
  const categories=[...new Set([...defaultCategories,...rows.map(r=>r.category)])].map(name=>({name,total:roundMoney(rows.filter(r=>r.category===name).reduce((s,r)=>s.plus(r.amount),D(0)))}));
  const months=Array.from({length:12},(_,i)=>({month:i+1,total:roundMoney(rows.filter(r=>Number(r.date.slice(5,7))===i+1).reduce((s,r)=>s.plus(r.amount),D(0)))}));
  return {rows,categories,months,total:roundMoney(rows.reduce((s,r)=>s.plus(r.amount),D(0)))};
+}
+
+
+export function incomeSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],verifiedFx:Map<string,string>){
+ const rows=events.filter(e=>isBudgetIncome(e)&&taxDate(e.date).startsWith(String(year))).map(e=>{
+  const date=taxDate(e.date),fx=verifiedFx.get(date+'|'+e.currency);
+  const gross=e.valueEur??(fx&&D(fx).gt(0)?D(e.gross).div(fx).toFixed():null);
+  return {eventId:e.id,account:e.account,date,description:e.description,
+   category:overrides[e.id]||(e.kind==='DIVIDEND'?'Dividends':categorize(e.description,rules,'income')),
+   amount:gross,missingFx:gross===null};
+ });
+ const amounts=new Map<string,Decimal>();
+ for(const row of rows)if(row.amount!==null)amounts.set(row.category,(amounts.get(row.category)??D(0)).plus(row.amount));
+ return {rows,categories:[...amounts].map(([name,total])=>({name,total:total.toFixed(2)})),
+  total:[...amounts.values()].reduce((sum,total)=>sum.plus(total),D(0)).toFixed(2)};
 }

@@ -92,7 +92,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  case 'record_daily_activity':{
    const entry=daily.parse(args);
    if(!data.accounts.some(a=>a.account===entry.account)||entry.destination&&!data.accounts.some(a=>a.account===entry.destination)
-      ||entry.category&&!data.spendingCategories.includes(entry.category))throw Error('Select existing accounts and category');
+      ||entry.category&&!(entry.kind==='INCOME'?data.incomeCategories:data.spendingCategories).includes(entry.category))throw Error('Select existing accounts and category');
    if(Number(entry.amount)<=0||entry.kind==='INTERNAL'&&(!entry.destination||entry.destination===entry.account))throw Error('Invalid amount or destination');
    if(!approve('Record '+entry.kind.toLowerCase()+' of EUR '+entry.amount+' on '+entry.date+' in '+entry.account+
        (entry.destination?' to '+entry.destination:'')+'? '+entry.description))throw Error('User declined');

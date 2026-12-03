@@ -55,7 +55,7 @@ export function workspaceActions(vault: ClientVault) {
             valueEur: data.amount, fee: '0', legs: [{asset: 'cash:EUR', quantity: sign + data.amount}],
             warnings: [], sourceIds: [], rawKind: 'manual', group
           });
-          if (data.kind === 'EXPENSE' && data.category) workspace.categories.push({eventId: id, category: data.category});
+          if (data.kind !== 'INTERNAL' && data.category) workspace.categories.push({eventId: id, category: data.category});
         }
         record(workspace, 'daily.create', {group, kind: data.kind});
       } else if (path === 'manual') {
@@ -114,23 +114,26 @@ export function workspaceActions(vault: ClientVault) {
         replaceRecord(workspace.categories, item => item.eventId === eventId, {eventId, category});
         if (contains) {
           const match = contains.toLowerCase();
-          const prior = workspace.rules.find(item => item.contains === match);
-          replaceRecord(workspace.rules, item => item.contains === match, {id: prior?.id ?? crypto.randomUUID(), contains: match, category});
+          const prior = workspace.rules.find(item => (item.direction??'spending')==='spending'&&item.contains === match);
+          replaceRecord(workspace.rules, item => (item.direction??'spending')==='spending'&&item.contains === match, {id: prior?.id ?? crypto.randomUUID(), contains: match, category,matchMode:'phrase'});
         }
       } else if (path === 'categories/create') {
-        const {name} = z.object({name:z.string().trim().min(1).max(60)}).parse(input);
-        if (state(workspace,year).spendingCategories.some(category=>category.toLowerCase()===name.toLowerCase())) throw Error('This category already exists.');
-        workspace.spendingCategories = [...(workspace.spendingCategories??[]),name];
+        const {name,direction} = z.object({name:z.string().trim().min(1).max(60),direction:z.enum(['spending','income']).default('spending')}).parse(input);
+        const field=direction==='income'?'incomeCategories':'spendingCategories';
+        if (state(workspace,year)[field].some(category=>category.toLowerCase()===name.toLowerCase())) throw Error('This category already exists.');
+        workspace[field]=[...(workspace[field]??[]),name];
       } else if (path === 'categories/rule') {
-        const {contains, category} = z.object({contains:z.string().trim().min(2).max(3000),category:z.string().trim().min(1).max(60)}).parse(input);
+        const {contains, category, direction, matchMode} = z.object({contains:z.string().trim().min(2).max(3000),category:z.string().trim().min(1).max(60),
+          direction:z.enum(['spending','income']).default('spending'),matchMode:z.enum(['phrase','merchant','legacy']).default('phrase')}).parse(input);
         const aliases = [...new Set(contains.split(/\r?\n/).map(line=>line.trim()).filter(Boolean))];
         if (!aliases.length || aliases.length>30 || aliases.some(alias=>alias.length>100||categoryMatchText(alias).length<2)) {
           throw Error('Enter up to 30 matching names, one per line, with 2 to 100 characters each.');
         }
         for (const alias of aliases) {
           const match=categoryMatchText(alias);
-          const prior=workspace.rules.find(item=>categoryMatchText(item.contains)===match);
-          replaceRecord(workspace.rules,item=>categoryMatchText(item.contains)===match,{id:prior?.id??crypto.randomUUID(),contains:alias,category});
+          const same=(item:typeof workspace.rules[number])=>(item.direction??'spending')===direction&&categoryMatchText(item.contains)===match;
+          const prior=workspace.rules.find(same);
+          replaceRecord(workspace.rules,same,{id:prior?.id??crypto.randomUUID(),contains:alias,category,direction,matchMode:matchMode==='legacy'?undefined:matchMode});
         }
       } else if (path.startsWith('categories/rule/') && method==='DELETE') {
         workspace.rules = workspace.rules.filter(item=>item.id!==path.slice('categories/rule/'.length));

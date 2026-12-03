@@ -1,6 +1,6 @@
 import {discover} from './catalog';
 import {identifyRows} from './duplicates';
-import {calculateYear, defaultCategories, expenseSummary, positions} from './engine';
+import {calculateYear, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
@@ -42,6 +42,7 @@ export type VaultWorkspace = {
   theme?: 'light' | 'dark';
   mcpPermissions?: string[];
   spendingCategories?: string[];
+  incomeCategories?: string[];
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
   imports: ImportBatch[];
@@ -51,7 +52,7 @@ export type VaultWorkspace = {
   rates: FxValue[];
   accounts: Account[];
   categories: {eventId: string; category: string}[];
-  rules: {id: string; contains: string; category: string}[];
+  rules: (CategoryRule & {id:string})[];
   assets: Asset[];
   settings: typeof defaultSettings;
   manual: (Event & {group?: string})[];
@@ -410,13 +411,20 @@ export function state(workspace: VaultWorkspace, year: number) {
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);
   const groups = reviewGroups(events, year);
-  const spendingCategories = [...new Set([...defaultCategories,...(workspace.spendingCategories??[]),...workspace.rules.map(rule=>rule.category),...workspace.categories.map(item=>item.category)])];
+  const income=incomeSummary(events,year,Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category])),rules,verifiedFx);
+  const incomeIds=new Set(events.filter(isBudgetIncome).map(event=>event.id));
+  const names=(direction:'spending'|'income')=>[
+    ...workspace.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=>rule.category),
+    ...workspace.categories.filter(item=>incomeIds.has(item.eventId)===(direction==='income')).map(item=>item.category)
+  ];
+  const spendingCategories=[...new Set([...defaultCategories,...(workspace.spendingCategories??[]),...names('spending')])];
+  const incomeCategories=[...new Set([...defaultIncomeCategories,...(workspace.incomeCategories??[]),...names('income')])];
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, holdings, tax, expenses, income, groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}
   };

@@ -42,10 +42,10 @@ export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:str
   }
   const {merchant,category}=ruleArgs.parse(args);
   const match=categoryMatchText(merchant);
-  if(match.length<3 || w.rules.some(r=>categoryMatchText(r.contains)===match))throw Error('Merchant alias too short or already configured');
+  if(match.length<3 || w.rules.some(r=>(r.direction??'spending')==='spending'&&categoryMatchText(r.contains)===match))throw Error('Merchant alias too short or already configured');
   const data=state(w,new Date().getFullYear());
   if(!data.spendingCategories.includes(category))throw Error('Unknown category');
-  const rule={id:crypto.randomUUID(),contains:merchant,category};
+  const rule={id:crypto.randomUUID(),contains:merchant,category,matchMode:'merchant' as const};
   const next=[...w.rules,rule];
   const overrides=new Set(w.categories.map(x=>x.eventId));
   const affected=data.events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&!overrides.has(e.id)&&categorize(e.description,w.rules)!==categorize(e.description,next)).length;

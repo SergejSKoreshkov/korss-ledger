@@ -285,3 +285,21 @@ test('all-time history starts at the first event in the chosen account',()=>{
  assert.ok(all.length>365);
  assert.equal(portfolioHistory(workspace,'manual','all').history[0].day,'2022-05-04');
 });
+
+test('merchant rules use whole phrases and income rules cannot classify spending',async()=>{
+ const {workspace,api}=fixture();
+ await api('categories/create',{name:'Auto',direction:'spending'});
+ await api('categories/rule',{contains:'Service Garage',category:'Auto',direction:'spending',matchMode:'merchant'});
+ await api('categories/rule',{contains:'darba alga',category:'Salary',direction:'income',matchMode:'phrase'});
+ await api('daily',{date:'2026-03-01',account:'Checking',kind:'EXPENSE',description:'Service Garage · Card purchase',amount:'20'});
+ await api('daily',{date:'2026-03-01',account:'Checking',kind:'EXPENSE',description:'Mobile store · Past receipt from Service Garage',amount:'20'});
+ await api('daily',{date:'2026-03-01',account:'Checking',kind:'EXPENSE',description:'Service Garages',amount:'20'});
+ await api('daily',{date:'2026-03-01',account:'Checking',kind:'INCOME',description:'Employer · Darba alga',amount:'100'});
+ const result=state(workspace,2026);
+ assert.equal(result.expenses.rows.find(row=>row.description.startsWith('Service Garage ·'))?.category,'Auto');
+ assert.equal(result.expenses.rows.find(row=>row.description.startsWith('Mobile store'))?.category,'Other');
+ assert.equal(result.expenses.rows.find(row=>row.description==='Service Garages')?.category,'Other');
+ assert.equal(result.income.rows[0].category,'Salary');
+ await api('category',{eventId:result.expenses.rows.find(row=>row.description.startsWith('Service Garage ·'))!.eventId,category:'Other'});
+ assert.equal(state(workspace,2026).expenses.rows.find(row=>row.description.startsWith('Service Garage ·'))?.category,'Other');
+});
