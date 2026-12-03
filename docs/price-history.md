@@ -1,0 +1,13 @@
+# Daily tracking and portfolio history
+
+Balance opens to the current month with expense category shortcuts and a separate Income button. An expense needs an amount. The category supplies the description unless you add one. Ledger defaults to today in Europe/Riga and the selected account or most recent manually used account. Cash is the fallback. Account, date and description can be changed under Edit details.
+
+Docker Compose runs a prices service alongside the app. It checks for due price jobs every two hours and tries each mapped instrument at most once per 24 hours. Mapping happens under Portfolio → Manage price. A CoinGecko Demo key can be configured in .env. Alpha Vantage requires a key and the current adapter expects USD-listed instruments. Outside Compose, run npm run db:migrate and keep npm run prices:worker running in a separate process with the same database URL and provider keys. Restart Compose with docker compose up --build -d after replacing an earlier version. Preserve your existing .env and PostgreSQL volume.
+
+CoinGecko requests up to 365 days. Alpha Vantage requests its compact series, normally 100 trading observations, and converts closes using historical ECB reference rates through Frankfurter. Provider coverage, quotas and listings may shorten history. Manual prices are recorded by date. Stopping the host stops collection. No scheduled ChatGPT task is needed.
+
+The chart replays positions from statement history and values them using dated observations available on each day. The default group covers brokerage and crypto wallet accounts. The Portfolio account selector also allows an individual account. The purple line sums recorded cash deposits less withdrawals. Missing transfer values and negative positions are marked as incomplete. Deposits booked on both sides of an internal provider transfer can overstate contributions if the importer cannot identify the relationship. Keep both statements and review those movements. Per-asset growth compares first and last observed EUR prices in the selected window and shows their dates. It measures price movement before distributions, corporate action adjustments and trading effects. It is not a time-weighted portfolio return.
+
+Daily entry and investment analysis share the ledger with the yearly Latvian tax workspace. Market prices are kept out of the DK calculation. The export remains a draft for review in EDS. Historical tax FX and acquisition cost evidence are handled independently.
+
+References: [CoinGecko market chart](https://docs.coingecko.com/reference/coins-id-market-chart), [Alpha Vantage daily series](https://www.alphavantage.co/documentation/#daily), [Frankfurter FX](https://frankfurter.dev/v1/).

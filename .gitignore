@@ -1,0 +1,19 @@
+node_modules/
+.next/
+.env
+.env.local
+.local-pg/
+*.tsbuildinfo
+coverage/
+
+.integration-pg-*
+
+# Local financial data and export artifacts
+.env.*
+!.env.example
+upload/
+captures/
+*.zip
+*.csv
+*.xml
+*.dump

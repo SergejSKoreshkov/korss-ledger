@@ -1,0 +1,41 @@
+{
+  "name": "personal-ledger-lv",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 0.0.0.0",
+    "build": "prisma generate && next build",
+    "start": "next start --hostname 0.0.0.0",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:dev": "prisma migrate dev",
+    "verify:statements": "node --import tsx scripts/verify-statements.ts",
+    "db:local": "node --import tsx scripts/local-postgres.ts",
+    "test:integration": "node --import tsx scripts/integration.ts",
+    "prices:worker": "node --import tsx scripts/price-worker.ts"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@prisma/client": "6.19.0",
+    "decimal.js": "^10.6.0",
+    "csv-parse": "^6.1.0",
+    "fast-xml-parser": "^5.3.0",
+    "zod": "^4.1.0",
+    "lucide-react": "^0.468.0"
+  },
+  "devDependencies": {
+    "prisma": "6.19.0",
+    "typescript": "^5.9.0",
+    "tsx": "^4.20.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "embedded-postgres": "^18.1.0-beta.16",
+    "pg": "^8.16.0",
+    "@types/pg": "^8.15.0"
+  }
+}

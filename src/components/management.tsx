@@ -1,0 +1,42 @@
+'use client';
+import {useState,type FormEvent} from 'react';
+import {accountName} from '@/lib/catalog';
+import type {state} from '@/lib/store';
+import {defaultCategories} from '@/lib/engine';
+import {tint} from './balance';
+type Data=Awaited<ReturnType<typeof state>>;
+type Save=(path:string,body:Record<string,unknown>)=>Promise<boolean>;
+export function DailyEntry({data,initial,account,category,save,close}:{data:Data;initial:string;account:string;category:string;save:Save;close:()=>void}){
+  const [kind,setKind]=useState(initial||'Expense');
+  const [saving,setSaving]=useState(false);
+  const recent=data.events.findLast(e=>e.rawKind==='manual'&&['INCOME','EXPENSE'].includes(e.kind));
+  const defaultAccount=account||recent?.account||'Cash';
+  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date());
+  async function submit(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(saving)return;
+    const fields=Object.fromEntries(new FormData(e.currentTarget));
+    const amount=String(fields.amount).trim().replace(',','.');
+    setSaving(true);
+    try{
+      if(await save('daily',{...fields,amount,description:String(fields.description||'').trim()||String(kind==='Expense'?fields.category:kind),kind:kind==='Expense'?'EXPENSE':kind==='Income'?'INCOME':'INTERNAL'}))close();
+    }finally{setSaving(false);}
+  }
+  return <form onSubmit={submit}><h2>{kind==='Expense'&&category?category:'Add '+kind.toLowerCase()}</h2>
+    {!category&&<label>Operation<select value={kind} onChange={e=>setKind(e.target.value)}>{['Expense','Income','Transfer'].map(k=><option key={k}>{k}</option>)}</select></label>}
+    <label>Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00" required/></label>
+    {kind==='Expense'&&(category?<input name="category" type="hidden" value={category}/>:<label>Category<select name="category" defaultValue="Other">{defaultCategories.map(c=><option key={c}>{c}</option>)}</select></label>)}
+    <details open={kind==='Transfer'}><summary>{defaultAccount} · {date} · Edit details</summary>
+      <label>{kind==='Transfer'?'From account':'Account'}<input name="account" list="accounts-list" defaultValue={defaultAccount} required/></label>
+      <datalist id="accounts-list">{data.accounts.map(a=><option key={a.account} value={a.account}>{a.displayName||accountName(a.account)}</option>)}</datalist>
+      {kind==='Transfer'&&<label>To account<input name="destination" list="accounts-list" required/></label>}
+      <label>Description (optional)<input name="description"/></label>
+      <label>Date<input type="date" name="date" defaultValue={date} required/></label>
+    </details>
+    <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button></form>
+}
+export function Accounts({data,save}:{data:Data;save:Save}){
+  return <section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. The underlying ledger reference stays the same.</p>
+    {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
+      <label>{a.account}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/></label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
+    {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>;
+}
