@@ -52,7 +52,7 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
    async function sync(){
      const cached=await vault.read(w=>w.marketSeries??{});
      signal.throwIfAborted();
-     const needs=plan.flatMap(({key,request})=>{
+     const needs=plan.flatMap<Plan>(({key,request})=>{
        const item=cached[key];
        if(!item||!same(item.request,request))return [{key,request}];
        if(request.history==='all'&&(!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
