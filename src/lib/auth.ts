@@ -1,25 +1,67 @@
-import { createHmac, timingSafeEqual, scryptSync } from 'node:crypto';
-import type { NextRequest } from 'next/server';
-export const SESSION_COOKIE='ledger_session';
-function secret(){const value=process.env.SESSION_SECRET;if(!value||value.length<32)throw new Error('Set SESSION_SECRET to at least 32 random characters.');return value;}
-export function signIn(password:string) {
- const expected=process.env.APP_PASSWORD;if(!expected||expected.length<12)throw new Error('Set APP_PASSWORD to at least 12 characters.');
- const salt=secret();if(!timingSafeEqual(scryptSync(password,salt,32),scryptSync(expected,salt,32)))return null;
- const payload=Buffer.from(JSON.stringify({expires:Date.now()+1000*60*60*12})).toString('base64url');
- return `${payload}.${createHmac('sha256',salt).update(payload).digest('base64url')}`;
+import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
+import type {NextRequest} from 'next/server';
+import {db} from './db';
+import {authPayload} from './vault-crypto';
+
+export const SESSION_COOKIE = 'ledger_vault';
+export const sessionSeconds = 12 * 60 * 60;
+const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+type Intent = 'register' | 'login';
+
+export async function createChallenge(publicKey: string, intent: Intent) {
+  const now = new Date();
+  const nonce = randomBytes(32).toString('base64url');
+  await db.$transaction([
+    db.vaultChallenge.deleteMany({where: {expiresAt: {lte: now}}}),
+    db.vaultChallenge.create({data: {nonce, publicKey, intent, expiresAt: new Date(+now + 5 * 60_000)}})
+  ]);
+  return nonce;
 }
-export function authorized(token?:string) {
- if(!token)return false;try {const [payload,signature]=token.split('.');const expected=createHmac('sha256',secret()).update(payload).digest('base64url');
- if(!signature||signature.length!==expected.length||!timingSafeEqual(Buffer.from(signature),Buffer.from(expected)))return false;
- return JSON.parse(Buffer.from(payload,'base64url').toString()).expires>Date.now();}catch{return false;}
+
+export async function authenticate(publicKey: string, intent: Intent, nonce: string, proof: string) {
+  const now = new Date();
+  try {
+    const key = createPublicKey({format: 'jwk', key: {kty: 'OKP', crv: 'Ed25519', x: publicKey}});
+    if (!verify(null, authPayload(intent, publicKey, nonce), key, Buffer.from(proof, 'base64url'))) return null;
+  } catch {
+    return null;
+  }
+  const used = await db.vaultChallenge.deleteMany({where: {nonce, intent, publicKey, expiresAt: {gt: now}}});
+  if (!used.count) return null;
+  const token = randomBytes(32).toString('base64url');
+  return db.$transaction(async tx => {
+    if (intent === 'register') {
+      const created = await tx.vaultAccount.createMany({data: {publicKey}, skipDuplicates: true});
+      if (!created.count) return 'already-registered' as const;
+    } else if (!await tx.vaultAccount.findUnique({where: {publicKey}, select: {publicKey: true}})) {
+      return null;
+    }
+    await tx.vaultSession.deleteMany({where: {expiresAt: {lte: now}}});
+    await tx.vaultSession.create({data: {tokenHash: tokenHash(token), publicKey, expiresAt: new Date(+now + sessionSeconds * 1000)}});
+    return token;
+  });
 }
-export function requireAuth(request:NextRequest) {if(!authorized(request.cookies.get(SESSION_COOKIE)?.value))throw new Error('UNAUTHORIZED');}
-export function sameOrigin(request:NextRequest) {
- const origin=request.headers.get('origin');const host=request.headers.get('x-forwarded-host')||request.headers.get('host');
- if(!origin||new URL(origin).host!==host)throw new Error('Invalid request origin.');
+
+function readToken(request: NextRequest) {
+  const token = request.cookies.get(SESSION_COOKIE)?.value;
+  return token && /^[A-Za-z0-9_-]{43}$/.test(token) ? tokenHash(token) : null;
 }
-const attempts=new Map<string,{count:number;until:number}>();
-export function allowLogin(key:string) {
- const now=Date.now();const previous=attempts.get(key);if(!previous||previous.until<now){attempts.set(key,{count:1,until:now+15*60*1000});return true;}
- previous.count++;return previous.count<=15;
+
+export async function accountFor(request: NextRequest) {
+  const hash = readToken(request);
+  if (!hash) return null;
+  const session = await db.vaultSession.findUnique({where: {tokenHash: hash}});
+  return session && session.expiresAt > new Date() ? session.publicKey : null;
+}
+
+export async function revokeSession(request: NextRequest) {
+  const hash = readToken(request);
+  if (hash) await db.vaultSession.deleteMany({where: {tokenHash: hash}});
+}
+
+export function sameOrigin(request: NextRequest) {
+  const origin = request.headers.get('origin');
+  const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+  if (origin && new URL(origin).host === host) return true;
+  return false;
 }

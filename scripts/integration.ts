@@ -1,66 +1,161 @@
 import EmbeddedPostgres from 'embedded-postgres';
 import {spawnSync} from 'node:child_process';
+import {randomBytes, randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {mkdirSync,rmSync} from 'node:fs';
-async function main(){
- const directory=`.integration-pg-${Date.now()}`;
- process.env.DATABASE_URL='postgresql://ledger:test-only@127.0.0.1:5434/ledger';
- const pg=new EmbeddedPostgres({databaseDir:directory,user:'ledger',password:'test-only',port:5434,persistent:false,postgresFlags:['-c','unix_socket_directories='],initdbFlags:['--encoding=UTF8']});
- let started=false;
- try {
-  await pg.initialise();await pg.start();started=true;const c=pg.getPgClient();await c.connect();await c.query('CREATE DATABASE ledger');await c.end();
-  const migration=spawnSync(process.execPath,['node_modules/prisma/build/index.js','migrate','deploy'],{stdio:'inherit',env:process.env});assert.equal(migration.status,0);
-  const {previewImport,commitImport,deleteImport,state}=await import('../src/lib/store');const {db}=await import('../src/lib/db');
-  const csv=Buffer.from('Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n2026-01-02 12:00:00,Rimi,EUR,-10,,,EUR,-10,-11,,\n');
-  const a=await previewImport('card_a.csv',csv,'test');assert.equal((await state(2026)).statistics.events,0);
-  assert.equal(await db.accountSetting.count(),0);
-  await commitImport([a.id]);
-  assert.equal(await db.accountSetting.count(),1);
-  assert.equal(await db.assetSetting.count(),1);
-  await db.accountSetting.update({where:{account:'test:cdc-card'},data:{displayName:'Everyday card',color:'#123456'}});
-  await db.assetSetting.update({where:{key:'cash:EUR'},data:{name:'Spending money'}});
-  await commitImport([a.id]);
-  assert.equal((await db.accountSetting.findFirstOrThrow()).displayName,'Everyday card');
-  assert.equal((await db.assetSetting.findFirstOrThrow()).name,'Spending money');
-  assert.equal((await state(2026)).expenses.total,'10.00');
-  const b=await previewImport('card_b.csv',Buffer.from(csv.toString()+'2026-01-03 12:00:00,Cafe,EUR,-5,,,EUR,-5,-6,,\n'),'test');await commitImport([b.id]);assert.equal((await state(2026)).expenses.total,'15.00');
-  await deleteImport(a.id);assert.equal((await state(2026)).expenses.total,'15.00');
-  await deleteImport(b.id);assert.equal((await state(2026)).statistics.events,0);
-  // The same payout can receive a different supplementary USD conversion in later exports.
-  const header=csv.toString().split('\n')[0]+'\n';
-  const reward=(usd:string,amount='0.00000250')=>'2023-10-12 15:10:00,Supercharger Reward,ETH,'+amount+',,,EUR,0.00312500,'+usd+',supercharger_reward_to_app_credited,\n';
-  const left=Buffer.from(header+reward('0.00350000'));
-  const r1=await previewImport('crypto_a.csv',left,'payouts');
-  const same=await previewImport('crypto_renamed.csv',left,'payouts',[r1.id]);
-  assert.equal(same.id,r1.id);assert.equal(same.preview.added,0);
-  const r2=await previewImport('crypto_b.csv',Buffer.from(header+reward('0.00349000')+reward('0.00349000')),'payouts',[r1.id]);
-  assert.equal(r2.preview.added,1);assert.equal(r2.preview.duplicates,1);
-  const imported=await commitImport([r1.id,r2.id,r2.id]);assert.equal(imported.added,2);assert.equal(imported.duplicates,1);
-  const repeat=await previewImport('crypto_new_name.csv',left,'payouts');assert.equal(repeat.status,'committed');assert.equal(repeat.preview.duplicates,1);
-  const separate=await previewImport('crypto_a.csv',left,'other-account');assert.equal(separate.preview.added,1);
-  const oldIds=(await state(2023)).events.map(e=>e.id).sort();
-  await deleteImport(r1.id);assert.deepEqual((await state(2023)).events.map(e=>e.id).sort(),oldIds);
-  await deleteImport(r2.id);assert.equal((await state(2023)).events.length,0);
-  // Invoke the authenticated HTTP handlers, including the paired-transfer deletion path.
-  process.env.APP_PASSWORD='integration-only-credential';process.env.SESSION_SECRET='test-session-secret-32-characters-long';
-  const {POST,DELETE}=await import('../src/app/api/[...path]/route');
-  const {NextRequest}=await import('next/server');const {signIn,SESSION_COOKIE}=await import('../src/lib/auth');
-  const token=signIn(process.env.APP_PASSWORD);
-  async function request(path:string,body?:Record<string,string>){
-    const req=new NextRequest('http://localhost/api/'+path,{method:body?'POST':'DELETE',headers:{host:'localhost',origin:'http://localhost',cookie:SESSION_COOKIE+'='+token,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
-    return (body?POST:DELETE)(req,{params:Promise.resolve({path:path.split('/')})});
+import {rmSync} from 'node:fs';
+import {NextRequest} from 'next/server';
+import {generatePrivateKey, unlockKey, authPayload, encodeKey, sealVault, openVault} from '../src/lib/vault-crypto';
+import {emptyWorkspace, previewImport, commitImport, deleteImport, state} from '../src/lib/vault-workspace';
+import {workspaceActions} from '../src/lib/vault-operations';
+import {vaultPartSize} from '../src/lib/vault-transfer';
+import type {ClientVault} from '../src/lib/vault-client';
+
+async function main() {
+  const directory = '.integration-pg-' + Date.now();
+  process.env.DATABASE_URL = 'postgresql://ledger:test-only@127.0.0.1:5434/ledger';
+  const pg = new EmbeddedPostgres({databaseDir: directory, user: 'ledger', password: 'test-only', port: 5434,
+    persistent: false, postgresFlags: ['-c', 'unix_socket_directories='], initdbFlags: ['--encoding=UTF8']});
+  let started = false;
+  try {
+    await pg.initialise();
+    await pg.start();
+    started = true;
+    const client = pg.getPgClient();
+    await client.connect();
+    await client.query('CREATE DATABASE ledger');
+    await client.end();
+    const migration = spawnSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {stdio: 'inherit', env: process.env});
+    assert.equal(migration.status, 0);
+
+    const {GET, POST, PUT} = await import('../src/app/api/[...path]/route');
+    const {SESSION_COOKIE} = await import('../src/lib/auth');
+    const {db} = await import('../src/lib/db');
+    const {readLegacyWorkspace} = await import('../src/lib/legacy-workspace');
+
+    async function request(path: string, method: 'GET' | 'POST' | 'PUT', headers: Record<string, string> = {}, body?: BodyInit) {
+      const req = new NextRequest('http://localhost/api/' + path, {method, headers: {host: 'localhost', origin: 'http://localhost', ...headers}, body});
+      return {GET, POST, PUT}[method](req, {params: Promise.resolve({path: path.split('/')})});
+    }
+    const post = (path: string, body: unknown) => request(path, 'POST', {'Content-Type': 'application/json'}, JSON.stringify(body));
+    async function proofFor(key: Awaited<ReturnType<typeof unlockKey>>, intent: 'register' | 'login') {
+      const {publicKey, signingKey} = key;
+      const response = await post('auth/challenge', {publicKey, intent});
+      assert.equal(response.status, 200);
+      const {nonce} = await response.json();
+      const proof = await crypto.subtle.sign('Ed25519', signingKey, authPayload(intent, publicKey, nonce));
+      return {publicKey, intent, nonce, proof: encodeKey(new Uint8Array(proof))};
+    }
+    function session(response: Awaited<ReturnType<typeof request>>, publicKey: string) {
+      assert.equal(response.status, 200);
+      const cookie = response.cookies.get(SESSION_COOKIE);
+      assert.ok(cookie?.httpOnly);
+      return {cookie: SESSION_COOKIE + '=' + cookie.value, 'X-Ledger-Account': publicKey};
+    }
+    const rawKey = await generatePrivateKey();
+    const key = await unlockKey(rawKey);
+    const other = await unlockKey(await generatePrivateKey());
+    const registration = await proofFor(key, 'register');
+    assert.equal((await post('auth/verify', {...registration, proof: 'A'.repeat(86)})).status, 401);
+    const first = session(await post('auth/verify', registration), key.publicKey);
+    assert.equal((await post('auth/verify', registration)).status, 401);
+    assert.equal((await request('auth/challenge', 'POST', {origin: 'https://other.invalid'}, '{}')).status, 403);
+    assert.equal((await request('vault', 'GET')).status, 401);
+    assert.deepEqual(await (await request('vault', 'GET', first)).json(), {revision: 0, size: 0});
+    assert.equal((await request('state', 'GET', first)).status, 404);
+
+    const workspace = emptyWorkspace();
+    const header = 'Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+    const debit = '2026-01-02 12:00:00,Rimi,EUR,-10,,,EUR,-10,-11,,\n';
+    const secondDebit = '2026-01-03 12:00:00,Cafe,EUR,-5,,,EUR,-5,-6,,\n';
+    const csv = Buffer.from(header + debit);
+    const a = previewImport(workspace, 'card_a.csv', csv, 'test', []);
+    assert.equal(state(workspace, 2026).statistics.events, 0);
+    commitImport(workspace, [a.id]);
+    assert.equal(state(workspace, 2026).expenses.total, '10.00');
+    const b = previewImport(workspace, 'card_b.csv', Buffer.from(header + debit + secondDebit), 'test', []);
+    assert.equal(b.preview.duplicates, 1);
+    commitImport(workspace, [b.id, b.id]);
+    assert.equal(state(workspace, 2026).expenses.total, '15.00');
+    const before = state(workspace, 2026).events.map(event => event.id);
+    deleteImport(workspace, a.id);
+    assert.deepEqual(state(workspace, 2026).events.map(event => event.id), before);
+    const actions = workspaceActions({
+      update: async operation => operation(workspace),
+      read: async operation => operation(workspace)
+    } as ClientVault);
+    await actions('daily', {kind: 'INTERNAL', account: 'Wallet', destination: 'Card', amount: '23.45', description: 'Card funding', date: '2026-03-01'});
+    const transfer = state(workspace, 2026).events.filter(event => event.description === 'Card funding');
+    assert.equal(transfer.length, 2);
+    await actions('manual/' + transfer[0].id, undefined, 'DELETE');
+    assert.ok(!state(workspace, 2026).events.some(event => event.description === 'Card funding'));
+    const confidential = 'Sensitive test taxpayer name';
+    await actions('settings', {...workspace.settings, name: confidential});
+
+    const bulk = randomBytes(5 * 1024 * 1024).toString('base64');
+    workspace.history.push({action: 'test.synthetic', detail: bulk, createdAt: new Date().toISOString()});
+    const ciphertext = await sealVault(key, 1, workspace);
+    assert.ok(ciphertext.length > 4_500_000);
+    const upload = 'vault/uploads/' + randomUUID();
+    const competingUpload = 'vault/uploads/' + randomUUID();
+    const write = {...first, 'Content-Type': 'application/octet-stream', 'X-Ledger-Revision': '0'};
+    const commit = (path: string, size: number) => request(path, 'POST', {...write, 'Content-Type': 'application/json'}, JSON.stringify({size}));
+    assert.equal((await request(upload + '/0', 'PUT', {...write, 'Content-Type': 'application/json'}, ciphertext)).status, 415);
+    assert.equal((await request(upload + '/0', 'PUT', write, ciphertext)).status, 413);
+    assert.equal((await request(upload + '/0', 'PUT', write, ciphertext.subarray(0, vaultPartSize))).status, 200);
+    assert.equal((await request(upload + '/0', 'PUT', write, ciphertext.subarray(0, vaultPartSize))).status, 200);
+    assert.equal((await request(competingUpload + '/0', 'PUT', write, ciphertext.subarray(0, vaultPartSize))).status, 200);
+    assert.equal((await commit(upload, ciphertext.length)).status, 409);
+    assert.deepEqual(await (await request('vault', 'GET', first)).json(), {revision: 0, size: 0});
+    assert.equal((await request(upload + '/1', 'PUT', write, ciphertext.subarray(vaultPartSize))).status, 200);
+    assert.equal((await commit(upload, ciphertext.length + 1)).status, 409);
+    assert.equal((await commit(upload, ciphertext.length)).status, 200);
+    assert.equal((await commit(competingUpload, ciphertext.length)).status, 409);
+    assert.equal(await db.vaultUploadPart.count(), 0);
+    assert.equal((await request('vault', 'GET', {...first, 'If-None-Match': '"1"'})).status, 304);
+    const stored = await db.vaultAccount.findUniqueOrThrow({where: {publicKey: key.publicKey}});
+    assert.deepEqual(stored.ciphertext, ciphertext);
+    assert.ok(!Buffer.from(stored.ciphertext!).includes(Buffer.from(confidential)));
+    assert.equal(await db.appSetting.count(), 0);
+    assert.equal(await db.importBatch.count(), 0);
+    assert.equal(await db.rawRow.count(), 0);
+    const otherSession = session(await post('auth/verify', await proofFor(other, 'register')), other.publicKey);
+    assert.deepEqual(await (await request('vault', 'GET', otherSession)).json(), {revision: 0, size: 0});
+    assert.equal((await request('vault/parts/1/0', 'GET', otherSession)).status, 409);
+    assert.equal((await request('vault', 'GET', {...otherSession, 'X-Ledger-Account': key.publicKey})).status, 401);
+    assert.equal((await request('auth/logout', 'POST', first)).status, 200);
+    assert.equal((await request('vault', 'GET', first)).status, 401);
+    const restoredKey = await unlockKey(rawKey);
+    const restored = session(await post('auth/verify', await proofFor(restoredKey, 'login')), key.publicKey);
+    const response = await request('vault', 'GET', restored);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {revision: 1, size: ciphertext.length});
+    assert.equal((await request('vault/parts/0/0', 'GET', restored)).status, 409);
+    const envelope = new Uint8Array(ciphertext.length);
+    for (let index = 0, offset = 0; offset < envelope.length; index++, offset += vaultPartSize) {
+      const part = await request('vault/parts/1/' + index, 'GET', restored);
+      assert.equal(part.status, 200);
+      const data = await part.arrayBuffer();
+      assert.equal(data.byteLength, Math.min(vaultPartSize, envelope.length - offset));
+      envelope.set(new Uint8Array(data), offset);
+    }
+    assert.deepEqual(await openVault(restoredKey, 1, envelope.buffer), workspace);
+    await assert.rejects(openVault(other, 1, envelope.buffer));
+    await assert.rejects(openVault(restoredKey, 2, envelope.buffer));
+    const tampered = envelope.slice(0);
+    tampered[30] ^= 1;
+    await assert.rejects(openVault(restoredKey, 1, tampered.buffer));
+
+    await db.appSetting.create({data: {name: confidential}});
+    assert.equal((await readLegacyWorkspace()).settings.name, confidential);
+    await db.$disconnect();
+    console.log('PASS PostgreSQL migrations, private-key authentication, replay rejection, account isolation, encrypted multipart persistence, legacy reading and import reconciliation.');
+  } finally {
+    if (started) await pg.stop();
+    rmSync(directory, {recursive: true, force: true});
   }
-  const transfer={kind:'INTERNAL',account:'Wallet',destination:'Card',amount:'23.45',description:'Card funding',date:'2026-03-01'};
-  assert.equal((await request('daily',transfer)).status,200);
-  let snapshot=await state(2026);
-  assert.equal(snapshot.statistics.portfolioValue,'0.00');assert.equal(snapshot.expenses.rows.length,0);
-  assert.equal(snapshot.events.length,2);
-  assert.equal((await request('manual/'+snapshot.events[0].id)).status,200);
-  assert.equal((await state(2026)).events.length,0);
-  assert.equal((await request('daily',{...transfer,destination:'Wallet'})).status,400);
-  assert.equal((await request('daily',{...transfer,kind:'EXPENSE',category:'Dining'})).status,200);
-  snapshot=await state(2026);assert.equal(snapshot.expenses.rows[0].category,'Dining');assert.equal(snapshot.expenses.total,'23.45');
-  await db.$disconnect();console.log('PASS PostgreSQL migrations, preview isolation, idempotent commit, overlapping-file import and deletion reconciliation.');
- } finally {if(started)await pg.stop();rmSync(directory,{recursive:true,force:true});}
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

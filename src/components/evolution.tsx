@@ -2,32 +2,27 @@
 import {useEffect,useState} from 'react';
 import {euro} from './balance';
 
-type Point={day:string;value:string|null;contributions:string;missing:number;unknownFlows:number};
-type Response={
-  history:Point[];
-  growth:{key:string;change:{start:string;end:string;percent:string}|null}[];
-  errors:{key:string;error:string}[];
-  latestCheck:string|null;
-};
-export function Evolution({account,edit}:{account:string;edit:(key:string)=>void}){
+import type {ClientVault} from '@/lib/vault-client';
+import {portfolioHistory} from '@/lib/vault-operations';
+import type {state} from '@/lib/vault-workspace';
+
+export function Evolution({vault,data,account,edit}:{vault:ClientVault;data:ReturnType<typeof state>;account:string;edit:(key:string)=>void}){
   const [days,setDays]=useState(90);
-  const [result,setResult]=useState<Response>();
+  const [result,setResult]=useState<ReturnType<typeof portfolioHistory>>();
   const [error,setError]=useState('');
   const [selected,select]=useState('');
   useEffect(()=>{
     const controller=new AbortController();
     async function load(){
       try{
-        const params=new URLSearchParams({days:String(days),account});
-        const r=await fetch('/api/portfolio/history?'+params,{signal:controller.signal});
-        if(!r.ok)throw Error('Price history could not be loaded.');
-        const data=await r.json();if(!controller.signal.aborted){setResult(data);setError('');}
+        const result=await vault.read(workspace=>portfolioHistory(workspace,account,days));
+        if(!controller.signal.aborted){setResult(result);setError('');}
       }catch{if(!controller.signal.aborted)setError('Price history could not be loaded.');}
     }
     setResult(undefined);select('');setError('');void load();
     const timer=setInterval(load,5*60*1000);
     return ()=>{clearInterval(timer);controller.abort();};
-  },[days,account]);
+  },[days,account,data,vault]);
   const history=result?.history||[];
   const active=history.find(p=>p.day===selected)||history.at(-1);
   const values=history.flatMap(p=>p.value===null?[Number(p.contributions)]:[Number(p.value),Number(p.contributions)]);
@@ -54,11 +49,11 @@ export function Evolution({account,edit}:{account:string;edit:(key:string)=>void
     {!!history.length&&<input type="range" aria-label="Inspect chart date" min="0" max={history.length-1} value={active?history.indexOf(active):0} onChange={e=>select(history[Number(e.target.value)].day)}/>}
     {active&&<p>{active.day} · Market value {active.value===null?'unavailable':euro(Number(active.value))} · Net contributions {euro(Number(active.contributions))}{active.missing?(' · '+active.missing+' unavailable positions'):''}</p>}
     <small>Values are partial when positions lack usable prices or have negative balances. Contributions count recorded cash deposits less withdrawals.{history.at(-1)?.unknownFlows?' Some transfers or amounts lack a usable value.':''}</small>
-    {!portfolio&&<p>Map an instrument to a provider to begin collecting prices.</p>}
+    {!portfolio&&<p>Add dated asset prices to chart market value.</p>}
     <h3>Asset price growth</h3><div className="table-wrap"><table><thead><tr><th>Instrument</th><th>EUR price change</th><th>Observed dates</th></tr></thead><tbody>
       {result.growth.map(row=><tr key={row.key}><td><button onClick={()=>edit(row.key)}>{row.key}</button></td><td>{row.change?row.change.percent+'%':'—'}</td><td>{row.change?row.change.start+' to '+row.change.end:'Needs two dated prices'}</td></tr>)}
     </tbody></table></div>
-    <small>Price change excludes dividends, trading activity and corporate action adjustments. {result.latestCheck?'Last provider check '+new Date(result.latestCheck).toLocaleString('en-IE',{timeZone:'Europe/Riga'}):'Waiting for the first provider check.'}</small>
-    {!!result.errors.length&&<details><summary>Provider errors ({result.errors.length})</summary>{result.errors.map(e=><p key={e.key}>{e.key} · {e.error}</p>)}</details>}</>}
+    <small>Price change excludes dividends, trading activity and corporate action adjustments.</small>
+    </>}
   </section>;
 }

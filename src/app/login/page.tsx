@@ -1,3 +1,5 @@
-'use client';
-import { useState } from 'react';
-export default function Login(){const [error,setError]=useState(''),[busy,setBusy]=useState(false);return <main className="login"><div className="login-art"><span className="brand">◈ Ledger</span><h1>Your money.<br/>The whole picture.</h1><p>A private workspace for your investments, everyday spending and Latvian taxes.</p><div className="login-lines"><i/><i/><i/><i/><i/></div><small>Revolut · Crypto.com · VID EDS</small></div><form onSubmit={async e=>{e.preventDefault();setBusy(true);setError('');try{const password=new FormData(e.currentTarget).get('password');const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});const body=await response.json();if(!response.ok)throw Error(body.error);location.href='/';}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}><span className="eyebrow">PERSONAL FINANCE</span><h2>Welcome to Ledger</h2><p>Sign in to your private financial workspace.</p><label>Workspace password<input name="password" type="password" autoComplete="current-password" required minLength={12}/></label>{error&&<p role="alert" className="error">{error}</p>}<button disabled={busy} className="primary">{busy?'Signing in…':'Sign in'}</button><small>Your password is configured by the workspace owner.</small></form></main>;}
+import {redirect} from 'next/navigation';
+
+export default function Login() {
+  redirect('/');
+}

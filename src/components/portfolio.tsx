@@ -3,7 +3,7 @@ import {useState} from 'react';
 import {accountName} from '@/lib/catalog';
 import {exposure,involves,type Grouping} from '@/lib/exposure';
 import {D,taxDate} from '@/lib/money';
-import type {state} from '@/lib/store';
+import type {state} from '@/lib/vault-workspace';
 import {euro} from './balance';
 
 type Data=Awaited<ReturnType<typeof state>>;

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import {hash} from './parser';
 import type {SourceRow} from './types';
 import {D} from './money';
 
@@ -13,7 +13,7 @@ export function identifyRows(rows:SourceRow[]){
       .map(([name,value])=>[name,amounts.has(name)&&/^[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)?D(value).toFixed():value]);
     const signature=JSON.stringify([row.scope,row.format,fields]);
     const occurrence=(seen.get(signature)||0)+1;seen.set(signature,occurrence);
-    const key=createHash('sha256').update(signature+'|'+occurrence).digest('hex');
+    const key=hash(signature+'|'+occurrence);
     return {key,row};
   });
 }

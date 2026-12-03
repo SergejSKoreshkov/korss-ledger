@@ -1,16 +1,17 @@
-import { createHash } from 'node:crypto';
+import {sha256} from '@noble/hashes/sha256';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
-export const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-export function parseStatement(filename: string, bytes: Buffer, scope = 'main'): ParsedFile {
+export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
+export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main'): ParsedFile {
  if (bytes.length > 15 * 1024 * 1024) throw new Error('Maximum upload size is 15 MB. Split larger exports by year.');
  if (/\.(png|jpe?g)$/i.test(filename)) {
-  const valid = bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) || (bytes[0]===255 && bytes[1]===216);
+  const valid = bytes.length >= 8 && [137,80,78,71,13,10,26,10].every((value, index) => bytes[index] === value) || (bytes[0]===255 && bytes[1]===216);
   if (!valid) throw new Error('Invalid image.');
   return {format:'evidence-image', rows:[], summary:{purpose:'Supporting screenshot. No amounts extracted automatically.'}, warnings:[]};
  }
- const text = bytes.toString('utf8').replace(/^\uFEFF/, '');
+ const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, '');
  if (text.trimStart().startsWith('<')) return parseXml(text);
  const csv: string[][] = parse(text, { bom: true, skip_empty_lines: true, relax_column_count: true });
  if (!csv.length) throw new Error('Empty CSV.');

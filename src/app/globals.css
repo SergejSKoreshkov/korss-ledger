@@ -20,3 +20,13 @@
 .app-shell[data-theme=light]{--paper:#f5f6f9;--surface:#fff;--border:#e9ebf1;--ink:#283344}.app-shell[data-theme=light] aside{background:#fff;border-right:1px solid var(--border);color:var(--ink)}.app-shell[data-theme=light] aside :is(button,a,small,.workspace-label,.sidebar-bottom){color:var(--ink)}.app-shell[data-theme=light] aside nav button.active{background:#f0eafa;color:#654292}.quick-log{padding:18px 0 12px}.quick-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.quick-categories button{justify-content:flex-start;padding:8px;min-height:44px;font-size:13px;overflow-wrap:anywhere}.quick-categories i{display:block;width:8px;height:8px;flex:0 0 8px;border-radius:50%}.sheet-accounts button{background:var(--surface);border:1px solid var(--border);border-radius:8px}.sheet-accounts i{width:64px}.modal form details{margin:8px 0 15px}
 @media(max-width:550px){.quick-categories{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .evolution-panel select{width:auto}.evolution-panel svg{display:block;width:100%;margin:12px 0 0}.evolution-panel input[type=range]{padding:0;accent-color:#7959a2}.evolution-key{display:flex;flex-wrap:wrap;gap:12px;font-size:13px}.evolution-key span:first-child{color:#168073}.evolution-key span:last-child{color:#8860ac}.evolution-panel h3{margin:18px 0 8px}
+
+.login .key-confirmation {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+}
+.login .key-confirmation input {
+  width: auto;
+  margin-top: .2rem;
+}

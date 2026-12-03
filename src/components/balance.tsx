@@ -1,7 +1,7 @@
 'use client';
 import {useState} from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
-import type {state} from '@/lib/store';
+import type {state} from '@/lib/vault-workspace';
 import {accountName} from '@/lib/catalog';
 import {defaultCategories} from '@/lib/engine';
 import {taxDate} from '@/lib/money';

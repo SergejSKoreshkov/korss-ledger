@@ -1,7 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {accountName} from '@/lib/catalog';
-import type {state} from '@/lib/store';
+import type {state} from '@/lib/vault-workspace';
 import {defaultCategories} from '@/lib/engine';
 import {tint} from './balance';
 type Data=Awaited<ReturnType<typeof state>>;

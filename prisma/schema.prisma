@@ -120,3 +120,42 @@ model PriceJob {
   attemptedAt DateTime
   error String?
 }
+
+model VaultAccount {
+  publicKey  String         @id
+  ciphertext Bytes?
+  revision   Int            @default(0)
+  sessions   VaultSession[]
+  uploads    VaultUploadPart[]
+}
+
+model VaultChallenge {
+  nonce     String   @id
+  publicKey String
+  intent    String
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model VaultSession {
+  tokenHash String       @id
+  publicKey String
+  account   VaultAccount @relation(fields: [publicKey], references: [publicKey], onDelete: Cascade)
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model VaultUploadPart {
+  publicKey  String
+  uploadId   String
+  part       Int
+  revision   Int
+  ciphertext Bytes
+  expiresAt  DateTime
+  account    VaultAccount @relation(fields: [publicKey], references: [publicKey], onDelete: Cascade)
+
+  @@id([publicKey, uploadId, part])
+  @@index([expiresAt])
+}
