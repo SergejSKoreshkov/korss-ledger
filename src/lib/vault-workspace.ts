@@ -39,6 +39,7 @@ type AccountValuation = {account:string;amountEur:string;recordedOn:string;sourc
 export type VaultWorkspace = {
   version: 1;
   theme?: 'light' | 'dark';
+  mcpPermissions?: string[];
   spendingCategories?: string[];
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
