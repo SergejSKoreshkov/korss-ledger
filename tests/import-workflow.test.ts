@@ -41,6 +41,80 @@ test('imports named positions and dated prices without creating buys or duplicat
   assert.equal(planMarkets(data,true).plan[0].request.symbol,'TEST.RG');
 });
 
+test('links owned bank accounts from statement evidence without matching unrelated equal amounts',()=>{
+  const {workspace,add}=fixture();
+  const header='Date,Description,Amount,Currency,Account,Reference,Kind,Counterparty Account\n';
+  const from='LV00TEST0000000000001',to='LV00TEST0000000000002';
+  add('first.csv',header+
+    `2026-01-03,Payment,-30,EUR,${from},a,,${to}\n2026-01-03,Merchant,-30,EUR,${from},b,,\n`);
+  add('second.csv',header+
+    `2026-01-04,Receipt,30,EUR,${to},c,,${from}\n2026-01-04,Reimbursement,30,EUR,${to},d,,\n`);
+  // Simulate encrypted workspaces saved before the CSV parser retained counterparties.
+  for(const row of workspace.rows)delete row.data.CounterpartyAccount;
+  const current=state(workspace,2026);
+  const payment=current.events.find(event=>event.description==='Payment')!;
+  const receipt=current.events.find(event=>event.description==='Receipt')!;
+  assert.equal(payment.kind,'INTERNAL');
+  assert.equal(receipt.kind,'INTERNAL');
+  assert.equal(payment.transfer?.peerId,receipt.id);
+  assert.equal(current.expenses.total,'30.00');
+  assert.equal(current.income.total,'30.00');
+});
+
+test('moves original wallet lots across matching hashes and accounts for network fees separately',()=>{
+  const {workspace,add}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_test.csv',header+
+    '2026-01-02 12:00:00,Purchase,EUR,-300,SOL,3,EUR,300,,viban_purchase,\n'+
+    '2026-01-03 12:00:00,Wallet withdrawal,SOL,-2,SOL,2,EUR,240,,crypto_transfer,transfer-one\n'+
+    '2026-01-04 10:00:00,Wallet deposit,SOL,1,,,EUR,125,,crypto_deposit,transfer-two\n'+
+    '2026-01-05 12:00:00,Actual sale,SOL,-1.5,EUR,240,EUR,240,,crypto_viban_exchange,\n');
+  const ledger='Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name\n';
+  add('wallet.csv',ledger+
+    '2026-01-03T12:05:00Z,Confirmed,SOL,IN,2,0,transfer-one,Wallet\n'+
+    '2026-01-04T10:01:00Z,Confirmed,SOL,OUT,1.01,0.01,transfer-two,Wallet\n');
+  const current=state(workspace,2026);
+  assert.equal(current.events.filter(e=>e.transfer).length,4);
+  assert.equal(current.events.filter(e=>e.kind==='SWAP').length,0);
+  assert.equal(current.groups.length,0);
+  assert.equal(current.tax.lines.length,1);
+  assert.equal(current.tax.lines[0].cost,'150');
+  assert.equal(current.tax.lines[0].gain,'90');
+  assert.equal(current.holdings.find(h=>h.account==='main:ledger-wallet')?.quantity,'0.99');
+  assert.equal(portfolioHistory(workspace,'','all','2026-01-05').history.at(-1)?.unknownFlows,0);
+});
+
+test('requires a unique matching wallet receipt and retains genuine asset exchanges',()=>{
+  const {workspace,add}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_test.csv',header+
+    '2026-01-03 12:00:00,Wallet withdrawal,SOL,-1,,,EUR,100,,crypto_withdrawal,same-hash\n'+
+    '2026-01-03 13:00:00,Conversion,SOL,-0.5,ETH,0.01,EUR,50,,crypto_transfer,another-hash\n');
+  const ledger='Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name\n';
+  add('wallet.csv',ledger+
+    '2026-01-03T12:05:00Z,Confirmed,SOL,IN,1,0,same-hash,First wallet\n'+
+    '2026-01-03T12:06:00Z,Confirmed,SOL,IN,1,0,same-hash,Second wallet\n');
+  const current=state(workspace,2026);
+  assert.equal(current.events.filter(e=>e.transfer).length,0);
+  assert.equal(current.events.filter(e=>e.kind==='SWAP').length,1);
+  assert(current.groups.some(group=>group.kind==='TRANSFER_OUT'));
+});
+
+test('reclassifies provider-coded crypto payments only when a receipt proves movement to another tracked account',()=>{
+  const {workspace,add}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_test.csv',header+
+    '2026-01-02 12:00:00,Purchase,EUR,-300,SOL,3,EUR,300,,viban_purchase,\n'+
+    '2026-01-03 12:00:00,Wallet withdrawal,SOL,-1,,,EUR,100,,crypto_payment,wallet-hash\n'+
+    '2026-01-03 13:00:00,Merchant payment,SOL,-1,,,EUR,120,,crypto_payment,merchant-hash\n');
+  add('wallet.csv','Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name\n'+
+    '2026-01-03T12:05:00Z,Confirmed,SOL,IN,1,0,wallet-hash,Wallet\n');
+  const current=state(workspace,2026);
+  assert.equal(current.events.find(event=>event.description==='Wallet withdrawal')?.kind,'TRANSFER_OUT');
+  assert.equal(current.events.find(event=>event.description==='Merchant payment')?.kind,'SELL');
+  assert.equal(current.tax.lines.length,1);
+});
+
 test('imports Ledger Wallet history, counts fees once and deduplicates refreshed exports',()=>{
   const {workspace,add}=fixture();
   const header='Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name,Account xpub,Countervalue Ticker,Countervalue at Operation Date,Countervalue at CSV Export\n';

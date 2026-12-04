@@ -22,7 +22,7 @@ export function portfolioAction(event:Event) {
   if(event.kind==='DIVIDEND')return 'Dividend';
   if(event.kind==='SWAP')return 'Swap';
   if(['TRANSFER_IN','TRANSFER_OUT','DEPOSIT','WITHDRAWAL'].includes(event.kind)||
-    event.kind==='INTERNAL'&&(/transfer/i.test(event.rawKind)||event.legs.length>0&&/top.?up|manual/i.test(event.rawKind)))return 'Transfer';
+    event.kind==='INTERNAL'&&(event.transfer||/transfer/i.test(event.rawKind)||event.legs.length>0&&/top.?up|manual/i.test(event.rawKind)))return 'Transfer';
   return null;
 }
 
@@ -74,12 +74,13 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
       const positions=balances.get(e.account)??new Map<string,ReturnType<typeof D>>();
       for(const leg of e.legs)positions.set(leg.asset,(positions.get(leg.asset)||D(0)).plus(leg.quantity));
       balances.set(e.account,positions);
+      if(e.transfer&&inPortfolio(e.transfer.account))continue;
       if(e.kind==='DEPOSIT'||e.kind==='WITHDRAWAL'){
         const rate=transactionPrice('cash:'+e.currency,date);
         const value=e.valueEur!==null?D(e.valueEur).abs():rate?.mul(D(e.gross).abs());
         if(value)contributions.set(e.account,(contributions.get(e.account)??D(0)).plus(e.kind==='DEPOSIT'?value:value.neg()));
         else unknownFlows++;
-      }else if(e.kind==='TRANSFER_IN'||e.kind==='TRANSFER_OUT')unknownFlows++;
+      }else if(!e.transfer&&(e.kind==='TRANSFER_IN'||e.kind==='TRANSFER_OUT'))unknownFlows++;
     }
     const reportedToday=providerTotals.get(day);
     const accountValues=[...new Set([...balances.keys(),...periodAccounts])].filter(name=>periodAccounts.has(name)).map(name=>{

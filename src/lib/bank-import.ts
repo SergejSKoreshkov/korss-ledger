@@ -28,7 +28,10 @@ function bankDate(value: string) {
   return day;
 }
 
-function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = ''): Row {
+export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount');
+const bankAccountNumber=(value:string)=>value.replace(/\s/g,'').toUpperCase();
+
+function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = '', counterparty = ''): Row {
   const value = amount.trim().replace(/\s/g, '').replace(',', '.');
   const code = currency.trim().toUpperCase();
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(value) || !/^[A-Z]{3}$/.test(code)) throw Error('Bank entries require a signed amount and a three-letter currency.');
@@ -37,7 +40,7 @@ function bankRow(date: string, amount: string, currency: string, description: st
     throw Error('Bank CSV Kind must agree with the amount sign.');
   }
   return {Date: bankDate(date), Amount: D(value).toFixed(), Currency: code, Description: description.trim() || 'Bank entry',
-    Account: account.trim().replace(/\s/g, '').toUpperCase(), Reference: reference.trim(), Kind: kind};
+    Account: bankAccountNumber(account), Reference: reference.trim(), Kind: kind, CounterpartyAccount:bankAccountNumber(counterparty)};
 }
 
 export function bankCsv(columns: string[][]): Row[] | null {
@@ -48,7 +51,7 @@ export function bankCsv(columns: string[][]): Row[] | null {
   return entries.map((entry, index) => {
     if (entry.length !== keys.length) throw Error('Bank CSV row ' + (index + 2) + ' does not match the header.');
     const get = (key: string) => entry[keys.indexOf(key)]?.trim() ?? '';
-    return bankRow(get('date'), get('amount'), get('currency'), get('description'), get('account'), get('reference'), get('kind').toLowerCase());
+    return bankRow(get('date'), get('amount'), get('currency'), get('description'), get('account'), get('reference'), get('kind').toLowerCase(),get('counterparty account'));
   });
 }
 
@@ -78,6 +81,11 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
         const notes = xmlList(xmlObject(detail.RmtInf).Ustrd).map(xmlText);
         return [name, ...notes].filter(Boolean).join(' · ');
       };
+      const counterparty = (detail:Record<string,unknown>)=>{
+        const parties=xmlObject(detail.RltdPties);
+        const id=xmlObject(xmlObject(direction==='DBIT'?parties.CdtrAcct:parties.DbtrAcct).Id);
+        return xmlText(id.IBAN);
+      };
       const magnitude = (detail: Record<string,unknown>) => {
         const amounts = xmlObject(detail.AmtDtls);
         const matching = [detail.Amt,xmlObject(amounts.TxAmt).Amt,xmlObject(amounts.CntrValAmt).Amt]
@@ -89,11 +97,12 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
       if (details.length>1 && values.every(Boolean) && values.reduce((sum,value)=>sum.plus(value),D(0)).equals(amount)) {
         return details.map((detail,index)=>{
           const ref = xmlText(xmlObject(detail.Refs).AcctSvcrRef) || (reference?reference+'#'+(index+1):'');
-          return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref);
+          return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail));
         });
       }
       const description = details.length>1 ? 'Combined bank entry' : describe(details[0]??{}) || xmlText(row.AddtlNtryInf);
-      return [bankRow(date, direction === 'DBIT' ? '-' + amount : amount, currency, description, number, reference)];
+      return [bankRow(date, direction === 'DBIT' ? '-' + amount : amount, currency, description, number, reference,'',
+        details.length===1?counterparty(details[0]):'')];
     });
   });
 }
@@ -131,7 +140,8 @@ export function swedbankCsv(columns:string[][]) {
       : direction==='K' && /(?:pirkuma|kartes maksājuma) atmaksa|\b(?:card|purchase) refund\b/i.test(memo) ? 'refund' : '';
     const data = bankRow(get('datums'), (direction==='D'?'-':'')+amount, get('valūta'),
       [...new Set([party,memo].filter(Boolean))].join(' · '), get('klienta konts'),
-      get('arhīva kods') || get('references numurs') || get('refernces numurs'), kind);
+      get('arhīva kods') || get('references numurs') || get('refernces numurs'), kind,
+      get('saņēmēja/maksātāja konts')||get('saņēmēja/maksātāja iban')||get('darījuma partnera konts'));
     if (!data.Account) throw Error('Swedbank CSV row '+(index+2)+' has no account identifier.');
     const key = data.Account+'|'+data.Currency;
     const total = totals.get(key)??{debit:'0',credit:'0'};

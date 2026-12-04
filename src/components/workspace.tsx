@@ -186,6 +186,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
   }catch(error){setError((error as Error).message);}
  }
  const modalEvent=modal&&data?.events.find(e=>e.id===modal.id);
+ const transferPeer=modalEvent?.transfer;
  return <div className="app-shell" data-theme={dark?'dark':'light'}>
   <a className="skip-link" href="#workspace-main" onClick={event=>{event.preventDefault();document.getElementById('workspace-main')?.focus();}}>Skip to content</a>
   <aside className="workspace-sidebar"><a className="brand" href="#overview" onClick={event=>navigateLink(event,'overview')}><span className="brand-mark" aria-hidden="true"/>Korss Ledger</a>
@@ -315,7 +316,9 @@ export default function Workspace({vault}:{vault:ClientVault}){
  </WorkspaceDialog>}
  {modal&&data&&<WorkspaceDialog kind={modal.type==='daily'?'entry-dialog':'record-dialog'} label={modal.type==='daily'?'Add transaction':modal.type==='event'?'Transaction details':'Edit record'} close={()=>setModal(null)}>
  {error&&<p className="notice error" role="alert">{error}</p>}
- {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.symbol} · {modalEvent.description}</h2><p>{modalEvent.date} · {modalEvent.account}</p> {modalEvent.rawKind.startsWith('bank-')&&<form className="inline-form" onSubmit={async event=>{
+ {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.symbol} · {modalEvent.description}</h2><p>{modalEvent.date} · {modalEvent.account}</p>
+ {transferPeer&&<p>Matched transfer with <button className="text-button" onClick={()=>setModal({type:'event',id:transferPeer.peerId})}>{data.accounts.find(account=>account.account===transferPeer.account)?.displayName||accountName(transferPeer.account)}</button></p>}
+ {modalEvent.rawKind.startsWith('bank-')&&<form className="inline-form" onSubmit={async event=>{
  const form=event.currentTarget;
  event.preventDefault();
  const kind=new FormData(form).get('kind');

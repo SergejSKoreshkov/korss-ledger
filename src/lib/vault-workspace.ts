@@ -4,6 +4,7 @@ import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCatego
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
+import {linkTransfer,reconcileTransfers} from './transfers';
 import {reviewGroups} from './review-groups';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
@@ -130,7 +131,7 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
   const funding=new Map<string,Event[]>();
   for(const event of events){
     const provider=event.account.endsWith(':revolut')?'revolut':event.account.endsWith(':cdc')?'cdc':null;
-    if(!provider||!['DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
+    if(!provider||event.transfer||reviews[event.id]?.kind||!['DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
     const leg=event.legs.find(item=>item.asset==='cash:'+event.currency);
     if(!leg)continue;
     const key=[provider,event.currency,D(leg.quantity).neg().toFixed()].join('|');
@@ -140,7 +141,7 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
   }
   const matches=new Map<string,Event[]>();
   for(const event of events){
-    if(!event.rawKind.startsWith('bank-')||!['EXPENSE','INCOME','INTERNAL'].includes(event.kind)||reviews[event.id]?.kind)continue;
+    if(!event.rawKind.startsWith('bank-')||event.transfer||!['EXPENSE','INCOME','INTERNAL'].includes(event.kind)||reviews[event.id]?.kind)continue;
     const provider=/\brevolut\b/i.test(event.description)?'revolut':/\bcrypto\.com\b/i.test(event.description)?'cdc':null;
     if(!provider)continue;
     const key=[provider,event.currency,event.legs[0]?.quantity].join('|');
@@ -152,9 +153,11 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
     matches.set(candidates[0].id,linked);
   }
   const sourceAccounts=new Map<string,string>();
+  const byId=new Map(events.map(event=>[event.id,event]));
   for(const [brokerId,bankEvents] of matches){
     if(bankEvents.length!==1)continue;
     bankEvents[0].kind='INTERNAL';
+    linkTransfer(bankEvents[0],byId.get(brokerId)!);
     sourceAccounts.set(brokerId,bankEvents[0].account);
   }
   return sourceAccounts;
@@ -184,8 +187,9 @@ function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewVal
   }
   for(const group of routing.values()){
     const [debit]=group.outgoing,[credit]=group.incoming,[order]=group.purchases;
-    const linked=group.outgoing.length===1&&group.incoming.length===1&&debit.account!==credit.account;
-    if(linked){debit.kind='INTERNAL';credit.kind='INTERNAL';}
+    const linked=group.outgoing.length===1&&group.incoming.length===1&&debit.account!==credit.account&&
+      (!debit.transfer||debit.transfer.peerId===credit.id)&&(!credit.transfer||credit.transfer.peerId===debit.id);
+    if(linked){debit.kind='INTERNAL';credit.kind='INTERNAL';linkTransfer(debit,credit);}
     for(const event of group.purchases){
       event.kind='INTERNAL';
       const from=linked&&group.purchases.length===1&&event===order&&credit.account===order.account?debit.account:event.account;
@@ -253,6 +257,30 @@ function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Ma
 
 function readImport(batch: ImportBatch) {
   return identifyRows(parseStatement(batch.filename, decodeKey(batch.raw), batch.scope).rows);
+}
+
+const transferEvidenceCache=new WeakMap<VaultWorkspace['rows'],Map<string,SourceRow>>();
+function transferSourceRows(workspace:VaultWorkspace){
+  const cached=transferEvidenceCache.get(workspace.rows);
+  if(cached)return cached;
+  const rows=new Map(workspace.rows.map(row=>[row.fingerprint,row] as [string,SourceRow]));
+  const legacyBatches=new Set(workspace.rows.filter(row=>row.format.startsWith('bank-')&&row.data.CounterpartyAccount===undefined).map(row=>row.batchId));
+  if(legacyBatches.size){
+    const identities=new Map(workspace.identities.map(item=>[item.key,item.fingerprint]));
+    for(const batch of workspace.imports){
+      if(batch.status!=='committed'||!legacyBatches.has(batch.id))continue;
+      try{
+        for(const {key,row} of readImport(batch)){
+          if(!row.data.CounterpartyAccount)continue;
+          const fingerprint=identities.get(key)??row.fingerprint;
+          const saved=rows.get(fingerprint);
+          if(saved)rows.set(fingerprint,{...saved,data:{...saved.data,CounterpartyAccount:row.data.CounterpartyAccount}});
+        }
+      }catch{ /* Keep existing transactions readable if an older source cannot be reparsed. */ }
+    }
+  }
+  transferEvidenceCache.set(workspace.rows,rows);
+  return rows;
 }
 
 export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[]) {
@@ -441,10 +469,19 @@ export function state(workspace: VaultWorkspace, year: number) {
   const {rows, reviews, rates, settings, rules} = workspace;
   const reviewMap = Object.fromEntries(reviews.map(item => [item.eventId, item]));
   const verifiedFx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
-  const events = [...normalize(rows, reviewMap), ...workspace.manual].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>({...event}))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
   for(const event of events){const target=bankTargets.get(event.id);if(target)event.account=target;}
+  const ownedAccounts=new Set([
+    ...rows.filter(row=>row.format.startsWith('bank-')).map(row=>row.data.Account),
+    ...workspace.imports.filter(batch=>batch.status==='committed').flatMap(batch=>[
+      ...balancesIn(batch.preview.bankBalances).map(balance=>balance.account),
+      ...(batch.format==='eds-accounts'&&Array.isArray(batch.preview.accounts)?
+        batch.preview.accounts.flatMap(record=>typeof record?.account==='string'?[record.account.replace(/\s/g,'').toUpperCase()]:[]):[])
+    ])
+  ].filter(Boolean));
+  reconcileTransfers(events,transferSourceRows(workspace),ownedAccounts,reviewMap);
   const fundingSources=reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
   for (const event of events) {

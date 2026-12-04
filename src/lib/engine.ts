@@ -15,31 +15,59 @@ function receiptCost(e: Event, rates: FxValue[]) {
 }
 export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
  const inventory=new Map<string,Lot[]>();const lines:TaxLine[]=[]; const issues: {eventId:string;date:string;message:string}[]=[];
+ const byId=new Map(events.map(event=>[event.id,event]));
+ const movedLots=new Map<string,Lot[]>();
  const inventoryKey=(e:Event,symbol:string)=>`${e.account}|${symbol}`;
  function add(e:Event,symbol:string,quantity:Decimal,cost:Decimal|null,currency:string,warnings:string[]=[]) {
   if(quantity.lte(0))return;const key=inventoryKey(e,symbol);inventory.set(key,[...(inventory.get(key)||[]),{quantity,cost,currency,acquired:taxDate(e.date),warnings}]);
  }
- function consume(e:Event,symbol:string,quantity:Decimal): {cost:Decimal;warnings:string[]} {
-  const key=inventoryKey(e,symbol);let lots=inventory.get(key)||[];let remaining=quantity,cost=D(0);const warnings:string[]=[];
+ function take(e:Event,symbol:string,quantity:Decimal) {
+  const key=inventoryKey(e,symbol);let lots=inventory.get(key)||[];let remaining=quantity;
+  const taken:Lot[]=[];
   if(method==='AVERAGE' && lots.length>1) {
-   const total=lots.reduce((s,l)=>s.plus(l.quantity),D(0));let known=true;let merged=D(0);
+   const total=lots.reduce((s,l)=>s.plus(l.quantity),D(0));
    const currency=lots[0].currency;
-   for(const l of lots){if(l.cost===null){known=false;continue;}if(l.currency!==currency){known=false;warnings.push('Mixed-currency average basis requires manual review.');}merged=merged.plus(l.cost);warnings.push(...l.warnings);}
-   lots=[{quantity:total,cost:known?merged:null,currency,acquired:lots[0].acquired,warnings:[...warnings]}];inventory.set(key,lots);
+   const warnings=lots.flatMap(l=>l.warnings);
+   const sameCurrency=lots.every(l=>l.currency===currency);
+   if(!sameCurrency)warnings.push('Mixed-currency average basis requires manual review.');
+   const cost=sameCurrency&&lots.every(l=>l.cost!==null)?lots.reduce((sum,l)=>sum.plus(l.cost!),D(0)):null;
+   lots=[{quantity:total,cost,currency,acquired:lots[0].acquired,warnings}];
   }
   for(const lot of lots) {
    if(remaining.lte(0))break;
-   const used=Decimal.min(remaining,lot.quantity),ratio=used.div(lot.quantity);
-   if(lot.cost===null)warnings.push(`Missing acquisition basis for ${symbol}.`);
-   else {
-    const portion=lot.cost.mul(ratio);const fx=exchange(portion.toFixed(),lot.currency,taxDate(e.date),rates);cost=cost.plus(fx.value);warnings.push(...fx.warnings);
-    lot.cost=lot.cost.minus(portion);
-   }
-   warnings.push(...lot.warnings);lot.quantity=lot.quantity.minus(used);remaining=remaining.minus(used);
+   const used=Decimal.min(remaining,lot.quantity),cost=lot.cost?.mul(used.div(lot.quantity))??null;
+   taken.push({...lot,quantity:used,cost});
+   if(cost!==null&&lot.cost!==null)lot.cost=lot.cost.minus(cost);
+   lot.quantity=lot.quantity.minus(used);remaining=remaining.minus(used);
   }
   inventory.set(key,lots.filter(l=>l.quantity.gt(0)));
-  if(remaining.gt('0.000000000001'))warnings.push(`Insufficient ${symbol} acquisition history (${remaining.toFixed()} units).`);
+  return {taken,remaining};
+ }
+ function consume(e:Event,symbol:string,quantity:Decimal) {
+  let cost=D(0);const warnings:string[]=[];
+  const {taken,remaining}=take(e,symbol,quantity);
+  for(const lot of taken){
+   if(lot.cost===null)warnings.push('Missing acquisition basis for '+symbol+'.');
+   else {
+    const fx=exchange(lot.cost.toFixed(),lot.currency,taxDate(e.date),rates);
+    cost=cost.plus(fx.value);warnings.push(...fx.warnings);
+   }
+   warnings.push(...lot.warnings);
+  }
+  if(remaining.gt('0.000000000001'))warnings.push('Insufficient '+symbol+' acquisition history ('+remaining.toFixed()+' units).');
   return {cost,warnings:[...new Set(warnings)]};
+ }
+ function moveLots(out:Event,into:Event,symbol:string){
+  const existing=movedLots.get(into.id);
+  if(existing)return existing;
+  const received=D(into.quantity);
+  const {taken,remaining}=take(out,symbol,received);
+  const fee=D(out.quantity).minus(received);
+  if(fee.gt(0))take(out,symbol,fee);
+  if(remaining.gt(0))taken.push({quantity:remaining,cost:null,currency:'EUR',acquired:taxDate(into.date),
+   warnings:['Insufficient '+symbol+' acquisition history in the sending account.']});
+  movedLots.set(into.id,taken);
+  return taken;
  }
  for(const e of events) {
   const day=taxDate(e.date);const key=assetKey(e.assetClass,e.symbol);
@@ -47,6 +75,15 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
    if(e.assetClass==='crypto') {const basis=receiptCost(e,rates);add(e,key,D(e.quantity),basis.warnings.length?null:basis.value,'EUR',basis.warnings);}
    else add(e,key,D(e.quantity),D(e.gross).plus(e.fee),e.currency);
   } else if(e.kind==='TRANSFER_IN'||e.kind==='REWARD'||e.kind==='CASHBACK') {
+   const sending=e.kind==='TRANSFER_IN'&&e.transfer?byId.get(e.transfer.peerId):undefined;
+   if(sending?.kind==='TRANSFER_OUT'){
+    const lots=moveLots(sending,e,key);
+    if(e.basisEur===undefined){
+     const destination=inventoryKey(e,key);
+     inventory.set(destination,[...(inventory.get(destination)??[]),...lots].sort((a,b)=>a.acquired.localeCompare(b.acquired)));
+     continue;
+    }
+   }
    let basis: Decimal|null=null;
    if(e.basisEur!==undefined)basis=D(e.basisEur);
    else if(e.treatment==='zero-basis'||e.treatment==='rebate')basis=D(0);
@@ -78,8 +115,11 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
   } else if(e.kind==='FEE'&&e.rawKind.startsWith('ledger-wallet:')) {
    consume(e,key,D(e.quantity));
   } else if(e.kind==='TRANSFER_OUT') {
-   // External holdings are excluded until their wallet history is imported and linked.
-   const used=consume(e,key,D(e.quantity));issues.push({eventId:e.id,date:day,message:[...e.warnings,...used.warnings].join(' ')});
+   const receiving=e.transfer?byId.get(e.transfer.peerId):undefined;
+   if(receiving?.kind==='TRANSFER_IN')moveLots(e,receiving,key);
+   else {
+    const used=consume(e,key,D(e.quantity));issues.push({eventId:e.id,date:day,message:[...e.warnings,...used.warnings].join(' ')});
+   }
   } else if(e.kind==='CORPORATE'&&e.legs.some(l=>!l.asset.startsWith('cash:'))) {
    for(const leg of e.legs){if(D(leg.quantity).gt(0))add(e,leg.asset,D(leg.quantity),e.basisEur!==undefined?D(e.basisEur):null,'EUR',e.warnings);else consume(e,leg.asset,D(leg.quantity).abs());}
    issues.push({eventId:e.id,date:day,message:e.warnings.join(' ')});

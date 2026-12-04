@@ -3,7 +3,7 @@ import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import {marketCsv} from './market-import';
-import {bankCsv, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
+import {bankCsv, bankIdentityFields, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
 import {ledgerWalletCsv} from './ledger-wallet';
 import {holdingsCsv} from './holdings-import';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
@@ -65,7 +65,7 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
 function statementRows(data: Row[], format: Format, scope: string): ParsedFile {
  const seen = new Map<string, number>();
  const rows = data.map((item, index) => {
-  const content = JSON.stringify(item);
+  const content = JSON.stringify(format.startsWith('bank-')?Object.fromEntries(bankIdentityFields(item)):item);
   const occurrence = (seen.get(content) ?? 0) + 1;
   seen.set(content, occurrence);
   return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (['bank-csv','market-prices','holdings-snapshot'].includes(format)?2:1), data: item};

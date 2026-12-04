@@ -55,16 +55,27 @@ function cryptoEvent(row: SourceRow): Event {
  if(['viban_purchase','recurring_buy_order','crypto_purchase'].includes(k)) {
   e.kind='BUY';e.symbol=r['To Currency'];e.quantity=D(num(r['To Amount'])).abs().toFixed();e.currency=r.Currency;e.gross=qty.toFixed();e.valueEur=e.currency==='EUR'?e.gross:e.valueEur;
   e.legs=[{asset:ownAsset,quantity:qty.neg().toFixed()},{asset:toAsset,quantity:e.quantity}];
+ } else if(k==='crypto_viban_exchange'&&isFiat(r.Currency)&&isFiat(r['To Currency'])) {
+  e.kind='INTERNAL';e.assetClass='cash';
+  e.legs=[{asset:ownAsset,quantity:qty.neg().toFixed()},{asset:toAsset,quantity:D(num(r['To Amount'])).abs().toFixed()}];
+ } else if(k==='card_top_up'&&isFiat(r.Currency)&&(!r['To Currency']||r['To Currency']===r.Currency)) {
+  e.kind='INTERNAL';e.assetClass='cash';e.symbol=r.Currency;e.currency=r.Currency;e.gross=qty.toFixed();e.valueEur=r.Currency==='EUR'?e.gross:null;
+  e.legs=[{asset:ownAsset,quantity:qty.neg().toFixed()}];
  } else if(k==='crypto_viban_exchange'||k==='card_top_up'||k==='crypto_payment') {
   e.kind='SELL';e.currency=r['To Currency']&&isFiat(r['To Currency'])?r['To Currency']:native;
   e.gross=r['To Amount']?D(num(r['To Amount'])).abs().toFixed():e.gross;e.valueEur=e.currency==='EUR'?e.gross:null;
   e.legs=[{asset:ownAsset,quantity:qty.neg().toFixed()}];
   if(k==='crypto_viban_exchange')e.legs.push({asset:assetKey('cash',e.currency),quantity:e.gross});
   if(k==='crypto_payment')e.warnings.push('Crypto payment: verify the EUR value of goods or services received.');
- } else if(k==='crypto_exchange'||k==='crypto_transfer') {
+ } else if((k==='crypto_exchange'||k==='crypto_transfer')&&r['To Currency']&&r['To Currency']!==r.Currency&&!D(num(r['To Amount'])).isZero()) {
   e.kind='SWAP';e.legs=[{asset:ownAsset,quantity:qty.neg().toFixed()}];
-  if(r['To Currency']&&r['To Amount'])e.legs.push({asset:toAsset,quantity:D(num(r['To Amount'])).abs().toFixed()});
-  else e.warnings.push('Transfer/swap requires a destination and cost-basis link.');
+  e.legs.push({asset:toAsset,quantity:D(num(r['To Amount'])).abs().toFixed()});
+ } else if(k==='crypto_transfer'||k==='crypto_exchange'&&r['To Currency']===r.Currency) {
+  e.kind=amount.lt(0)?'TRANSFER_OUT':'TRANSFER_IN';e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];
+  e.warnings.push('Crypto movement: verify the receiving or sending account.');
+ } else if(k==='crypto_exchange') {
+  e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];
+  e.warnings.push('Exchange is missing the other asset or amount.');
  } else if(k.includes('swap_')||k.includes('dust_conversion_')) {
   e.kind='SWAP';e.legs=[{asset:ownAsset,quantity:amount.toFixed()}];
  } else if(k==='finance.crypto_basket.purchase.cash_account.credit') {
@@ -107,7 +118,14 @@ function stockEvent(row: SourceRow): Event {
  } else if(r.Type==='DIVIDEND'||r.Type==='DIVIDEND TAX (CORRECTION)') {
   e.kind=r.Type==='DIVIDEND'?'DIVIDEND':'FEE';e.legs=[{asset:cash,quantity:total.toFixed()}];if(e.kind==='DIVIDEND')e.warnings=['Dividend gross amount and withholding require the P&L statement.'];
  } else if(r.Type==='CUSTODY FEE') {e.kind='FEE';e.legs=[{asset:cash,quantity:total.toFixed()}];}
- else if(r.Type.startsWith('TRANSFER FROM')) {e.kind='INTERNAL';}
+ else if(/^TRANSFER\b/i.test(r.Type)) {
+  const direction=/^TRANSFER (?:FROM|IN)\b/i.test(r.Type)?'TRANSFER_IN':/^TRANSFER (?:TO|OUT)\b/i.test(r.Type)?'TRANSFER_OUT':null;
+  e.kind=direction??'INTERNAL';
+  if(direction&&e.symbol&&quantity.abs().gt(0)){
+   e.legs=[{asset:key,quantity:direction==='TRANSFER_IN'?e.quantity:D(e.quantity).neg().toFixed()}];
+   e.warnings.push('Securities transfer: verify the other account and original acquisition cost.');
+  }
+ }
  else if(r.Type==='RETURN OF CAPITAL') {e.kind='CORPORATE';e.legs=[{asset:cash,quantity:total.toFixed()}];e.warnings=['Return of capital: verify tax treatment and adjust remaining basis if applicable.'];}
  else {e.kind='CORPORATE';e.legs=[{asset:key,quantity:quantity.toFixed()}];e.warnings=['Corporate action: verify lot quantities and basis allocation.'];}
  if((e.kind==='BUY'||e.kind==='SELL')&&e.symbol&&quantity.abs().gt(0)){

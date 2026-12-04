@@ -249,7 +249,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return page(data.events.filter(e=>taxDate(e.date).startsWith(String(y))&&(!fields.account||e.account===fields.account)
      &&(!fields.search||[e.description,e.symbol,e.rawKind].some(f=>f.toLowerCase().includes(fields.search!.toLowerCase()))))
      .map(e=>({eventId:e.id,account:e.account,date:e.date,kind:e.kind,symbol:e.symbol,description:shortened(e.description),quantity:e.quantity,
-       currency:e.currency,gross:e.gross,valueEur:e.valueEur,warnings:e.warnings.map(shortened)})),from);
+       currency:e.currency,gross:e.gross,valueEur:e.valueEur,transfer:e.transfer,warnings:e.warnings.map(shortened)})),from);
  case 'spending_summary':
    return {year:y,total:data.expenses.total,categories:data.expenses.categories,months:data.expenses.months,missingFx:data.expenses.rows.filter(r=>r.missingFx).length};
  case 'list_tax_items':{
@@ -271,7 +271,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    if(!event)throw Error('Transaction does not exist in this year');
    const ids=new Set(event.sourceIds);
    return {eventId:event.id,kind:event.kind,symbol:event.symbol,date:event.date,treatment:event.treatment,nativeAmount:event.gross,
-     currency:event.currency,valueEur:event.valueEur,withholding:event.withholding,country:event.country,warnings:event.warnings.map(shortened),
+     currency:event.currency,valueEur:event.valueEur,withholding:event.withholding,country:event.country,transfer:event.transfer,warnings:event.warnings.map(shortened),
      rows:page(w.rows.filter(row=>ids.has(row.fingerprint)).map(row=>({format:row.format,line:row.line,
        fields:Object.fromEntries(Object.entries(row.data).filter(([field])=>evidenceFields.has(field)).map(([key,v])=>[key,shortened(v)]))})),from)};
  }
