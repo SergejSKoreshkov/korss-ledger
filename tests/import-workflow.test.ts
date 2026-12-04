@@ -6,6 +6,7 @@ import type {ClientVault} from '../src/lib/vault-client';
 import {parseStatement} from '../src/lib/parser';
 import {taxDate} from '../src/lib/money';
 import {shiftDay} from '../src/lib/price-history';
+import {planMarkets} from '../src/lib/market-sync';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -49,6 +50,27 @@ test('imports Ledger Wallet history, counts fees once and deduplicates refreshed
   const history=portfolioHistory(workspace,'','all','2026-01-05').history;
   assert.equal(history[0]?.day,'2026-01-02');
   assert.equal(history.at(-1)?.accounts[0]?.account,'main:ledger-wallet');
+});
+
+test('values an existing USD Ledger Wallet import in Overview and Evolution with dated market FX',async()=>{
+  const {workspace,api,add}=fixture();
+  await api('account/cash-balance',{displayName:'Ledger',amountEur:'0',recordedOn:'2024-03-06'});
+  const placeholder=workspace.accounts[0].account;
+  assert.equal(state(workspace,2026).accountValues[0].amountEur,'0.00');
+  add('wallet.csv','Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name,Countervalue Ticker,Countervalue at Operation Date\n'+
+    '2026-01-03T12:00:00Z,Confirmed,SOL,IN,2,0,synthetic-in,Main wallet,USD,160');
+  const before=state(workspace,2026);
+  assert.equal(before.accounts.some(item=>item.account===placeholder),false);
+  assert.equal(before.holdings[0].value,null);
+  assert.deepEqual(planMarkets(before).plan.find(item=>item.key==='cash:USD')?.request,
+    {provider:'fx',symbol:'USD',currency:'USD',history:'all'});
+  workspace.marketSeries={'cash:USD':{request:{provider:'fx',symbol:'USD',currency:'USD'},fetchedAt:'2026-01-04T12:00:00Z',
+    points:[{day:'2026-01-02',price:'0.875',source:'Frankfurter / ECB market FX'}]}};
+  const after=state(workspace,2026);
+  assert.equal(after.accountValues.find(item=>item.account==='main:ledger-wallet')?.amountEur,'140.00');
+  assert.equal(portfolioHistory(workspace,'','all','2026-01-04').history.at(-1)?.accounts[0]?.value,'140.00');
+  assert.equal(after.rates.length,0);
+  assert.equal(workspace.cashBalances?.[0].account,placeholder);
 });
 
 test('reconciles bank history, classifies spending with editable rules and links a VID account',async()=>{

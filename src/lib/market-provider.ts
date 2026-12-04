@@ -39,16 +39,17 @@ export async function fetchMarket(input:MarketRequest){
    if(pro)headers['x-cg-pro-api-key']=pro;
    else if(demo)headers['x-cg-demo-api-key']=demo;
    const days=input.history==='all'&&pro?'max':'365';
-   const primary=publicData(base+'/api/v3/coins/'+encodeURIComponent(input.symbol)+'/market_chart?vs_currency=eur&days='+days+'&interval=daily',headers)
+   const primary=publicData(base+'/api/v3/coins/'+encodeURIComponent(input.symbol)+'/market_chart?vs_currency=eur&days='+days,headers)
      .then(data=>{
        const points=cryptoPoints(data.prices??[],today);
        if(!points.length)throw Error('No crypto prices');
        return points;
      }).catch(()=>krakenHistory(input.symbol,today,start)).catch(()=>[]);
    const ticker=cryptoTickers[input.symbol];
-   const older=input.history==='all'&&ticker?yahooChart(ticker,start,today).then(chart=>yahooPoints(chart,'EUR',{},today)).catch(()=>[]):[];
-   const [recent,history]=await Promise.all([primary,older]);
-   const points=[...new Map([...history,...recent].filter(p=>p.day>=start).map(p=>[p.day,p])).values()].sort((a,b)=>a.day.localeCompare(b.day));
+   const yahoo=()=>ticker?yahooChart(ticker,start,today).then(chart=>yahooPoints(chart,'EUR',{},today)).catch(()=>[]):[];
+   const [recent,history]=await Promise.all([primary,input.history==='all'?yahoo():[]]);
+   const fallback=!recent.length&&input.history!=='all'?await yahoo():history;
+   const points=[...new Map([...fallback,...recent].filter(p=>p.day>=start).map(p=>[p.day,p])).values()].sort((a,b)=>a.day.localeCompare(b.day));
    if(!points.length)throw Error('No crypto prices');
    return points;
  }

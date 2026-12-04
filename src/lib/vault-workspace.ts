@@ -4,7 +4,7 @@ import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCatego
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
-import type {PricePoint} from './price-history';
+import {priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
@@ -402,8 +402,9 @@ export function registryAccounts(workspace: VaultWorkspace, events: Event[]) {
   return [...registry.values()];
 }
 
-export function statementPrices(events: Event[], rates: FxValue[]): PricePoint[] {
+export function statementPrices(events: Event[], rates: FxValue[], marketPoints: PricePoint[] = []): PricePoint[] {
   const fx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
+  const marketFx = priceLookup(marketPoints.filter(point=>point.source==='Frankfurter / ECB market FX'));
   const prices = new Map<string,PricePoint>();
   const observedAt=(event:Event)=>event.execution?.at??event.statementValuation?.at??event.date;
   for (const event of [...events].sort((a,b)=>observedAt(a).localeCompare(observedAt(b)))) {
@@ -414,8 +415,10 @@ export function statementPrices(events: Event[], rates: FxValue[]): PricePoint[]
     const rate = currency==='EUR' ? '1' : fx.get(day+'|'+currency);
     if(observation){
       const source=event.execution?'Statement execution':'Statement valuation';
-      if(rate&&D(rate).gt(0)&&(event.execution||prices.get(id)?.source!=='Statement execution')){
-        prices.set(id,{key,day,price:D(observation.price).div(rate).toFixed(),source});
+      const eurPerUnit=rate&&D(rate).gt(0)?D(1).div(rate):
+        event.rawKind.startsWith('ledger-wallet:')?marketFx('cash:'+currency,day):null;
+      if(eurPerUnit&&(event.execution||prices.get(id)?.source!=='Statement execution')){
+        prices.set(id,{key,day,price:D(observation.price).mul(eurPerUnit).toFixed(),source});
       }
       continue;
     }
@@ -450,11 +453,22 @@ export function state(workspace: VaultWorkspace, year: number) {
     const original=bankAccountKey(row.scope,row.data.Account);
     if(bankTargets.get(row.fingerprint)!==original&&!activeAccounts.has(original))absorbed.add(original);
   }
+  // An empty manual wallet created before Ledger Wallet imports should not show as another account.
+  if(catalog.accounts.some(account=>account.endsWith(':ledger-wallet'))){
+    for(const entry of workspace.accounts){
+      const {account,displayName}=entry;
+      if(!account.startsWith('manual-')||!/^ledger(?: wallet)?$/i.test(displayName??'')||
+        activeAccounts.has(account)||entry.regime!=='ordinary'||entry.evidence)continue;
+      if(workspace.accountValuations?.some(item=>item.account===account)||Object.values(workspace.vidLinks??{}).includes(account))continue;
+      const cash=workspace.cashBalances?.find(item=>item.account===account);
+      if(!cash||D(cash.amountEur).isZero())absorbed.add(account);
+    }
+  }
   const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
   const today=taxDate(new Date().toISOString());
   const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
-  const observations=[...statementPrices(events,rates),...cashPrices(rates),...marketPoints,...importedPrices(rows,rates)];
+  const observations=[...statementPrices(events,rates,marketPoints),...cashPrices(rates),...marketPoints,...importedPrices(rows,rates)];
   const referencePrices=[...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
   const latestReferences = new Map<string,PricePoint>();
   for (const point of referencePrices) {
@@ -479,6 +493,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const manualBalances=new Map((workspace.cashBalances??[]).map(balance=>[balance.account,balance]));
   const activeManualBalances=new Map<string,CashBalance>();
   for(const [account,balance] of manualBalances){
+    if(absorbed.has(account))continue;
     if(bankBalances.some(bank=>bank.ledgerAccount===account&&bank.currency==='EUR'&&bank.date>balance.recordedOn))continue;
     const included=new Set(balance.includedManualEntries);
     let quantity=D(balance.amountEur);
