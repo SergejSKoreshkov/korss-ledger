@@ -295,7 +295,7 @@ body {font-variant-numeric: tabular-nums;}
 .app-shell :is(.form-grid,.inline-form,.section-controls,.account-editor)>* {min-width:0;}
 .app-shell :is(.inline-form,.form-grid,.account-editor)>button {align-self:end;justify-self:start;}
 .app-shell :is(.form-grid,.inline-form,.section-controls,.account-editor) label {display:grid;align-content:start;gap:5px;min-width:0;margin:0;}
-.workspace-heading .period-control,.workspace-dialog form label,.app-shell .chart-legend label {margin:0;}
+.workspace-heading .period-control,.workspace-dialog form label {margin:0;}
 .app-shell :is(.form-grid,.inline-form,.section-controls,.account-editor) :is(input:not([type=checkbox]),select,textarea) {width:100%;min-width:0;max-width:100%;}
 .app-shell :is(.form-grid,.inline-form,.section-controls,.account-editor,.toolbar,.heading-actions) :is(button,input:not([type=checkbox]),select) {min-height:44px;}
 .app-shell .toolbar {gap:10px;flex-wrap:wrap;align-items:center;}
@@ -324,8 +324,9 @@ body {font-variant-numeric: tabular-nums;}
 .portfolio-chart-summary strong {font-size:clamp(16px,2.4vw,27px);line-height:1.15;overflow-wrap:anywhere;}
 .portfolio-chart-summary>div:first-child strong {color:var(--selection-ink);}
 .chart-legend {display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin:15px 0 8px;}
-.chart-legend label,.chart-legend>span {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;}
-.chart-legend input {margin:0;accent-color:var(--action);}
+.chart-legend label,.chart-legend>span {display:inline-flex;flex-direction:row;align-items:center;gap:6px;min-height:44px;margin:0;color:var(--muted);font-size:13px;}
+.chart-legend label {cursor:pointer;}
+.chart-legend input {margin:0;width:16px;height:16px;flex:none;accent-color:var(--action);}
 .chart-value-key,.chart-funding-key {width:16px;border-top:2px solid var(--plot-value);}
 .chart-funding-key {border-color:var(--plot-funding);border-top-style:dashed;}
 .portfolio-plot-layout {display:grid;grid-template-columns:58px minmax(0,1fr);gap:8px;}
