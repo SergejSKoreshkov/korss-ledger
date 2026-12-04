@@ -103,6 +103,7 @@ export function workspaceActions(vault: ClientVault) {
         replaceRecord(balances,item=>item.account===account,{account,amountEur,recordedOn,includedManualEntries});
         workspace.cashBalances=balances;
         record(workspace,'account.cash-balance',{account,amountEur,recordedOn});
+        return {ok:true,account};
       } else if(path==='account/cash-balance/remove'){
         const {account}=z.object({account:accountName}).parse(input);
         workspace.cashBalances=workspace.cashBalances?.filter(item=>item.account!==account);
@@ -249,11 +250,9 @@ async function syncPublicFx(workspace: VaultWorkspace, events: Event[], year: nu
   return {saved, remaining: missing.length - saved, errors: errors.slice(0, 10)};
 }
 
-export function portfolioHistory(workspace: VaultWorkspace, account: string, range: number | 'all') {
-  const today=taxDate(new Date().toISOString());
+export function portfolioHistory(workspace: VaultWorkspace, account: string, range: number | 'all', end=taxDate(new Date().toISOString())) {
   const reported=(workspace.accountValuations??[]).filter(item=>includesInvestmentAccount(item.account,account))
     .map(item=>({account:item.account,day:item.recordedOn,amountEur:item.amountEur}));
-  const end=today;
   const current = state(workspace, Number(end.slice(0, 4)));
   const earliest = current.events.find(event=>includesInvestmentAccount(event.account,account)&&event.legs.length);
   const started = [earliest ? taxDate(earliest.date) : end,...reported.map(item=>item.day),end].sort()[0];

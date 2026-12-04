@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {categoryMatchText} from './engine';
 import {taxDate,D} from './money';
 import {hash} from './parser';
 import {previewImport,state,record,type VaultWorkspace} from './vault-workspace';
@@ -21,9 +22,36 @@ const daily=z.strictObject({kind:z.enum(['EXPENSE','INCOME','INTERNAL']),account
  amount:z.string().regex(/^\d{1,12}(\.\d{1,2})?$/),description:z.string().trim().min(1).max(200),category:z.string().max(60).optional()});
 const categoryName=z.strictObject({name:z.string().trim().min(1).max(60)});
 const vidLink=z.strictObject({id:z.string().regex(/^[a-f0-9]{64}$/),account:accountName});
+const signedEur=z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/);
+const cashBalance=z.strictObject({amountEur:signedEur,recordedOn:z.iso.date()});
+const createCashAccount=cashBalance.extend({displayName:z.string().trim().min(1).max(120)});
+const updateCashBalance=cashBalance.extend({account:accountName});
+const accountArgs=z.strictObject({account:accountName});
+const reportedBalance=updateCashBalance.extend({source:z.string().trim().min(2).max(100)});
+const incomeCategory=merchantDecision;
+const directions=z.enum(['spending','income']);
+const categoryRule=z.strictObject({direction:directions,category:z.string().trim().min(1).max(60),contains:z.string().trim().min(2).max(100),
+ matchMode:z.enum(['merchant','phrase']).default('merchant')});
+const ruleId=z.strictObject({id:z.string().regex(/^[A-Za-z0-9_-]{1,120}$/)});
+const datedAccount=z.strictObject({...pageArgs,date:z.iso.date(),account:identifier.optional()});
+const today=()=>taxDate(new Date().toISOString());
 const todayYear=()=>Number(taxDate(new Date().toISOString()).slice(0,4));
 
 export const workflowDefinitions=[
+ {name:'create_manual_account',description:'Request Ledger approval to create a manual EUR cash account with a dated opening balance',schema:createCashAccount,write:true},
+ {name:'set_manual_cash_balance',description:'Request Ledger approval to reconcile a tracked account to a dated actual EUR cash balance',schema:updateCashBalance,write:true},
+ {name:'remove_manual_cash_balance',description:'Request Ledger approval to remove the manual cash balance from a tracked account',schema:accountArgs,write:true},
+ {name:'set_reported_account_balance',description:'Request Ledger approval to save a dated provider-reported EUR account total',schema:reportedBalance,write:true},
+ {name:'remove_reported_account_balance',description:'Request Ledger approval to remove a provider-reported account total',schema:accountArgs,write:true},
+ {name:'income_summary',description:'Read income totals, categories and transactions for a year',schema:z.strictObject({...pageArgs,year,account:identifier.optional()})},
+ {name:'create_income_category',description:'Request Ledger approval for a new income category',schema:categoryName,write:true},
+ {name:'set_income_category',description:'Request Ledger approval to change the category of one income transaction',schema:incomeCategory,write:true},
+ {name:'list_category_rules',description:'Read spending or income category aliases and their matching modes',schema:z.strictObject({...pageArgs,direction:directions})},
+ {name:'set_category_rule',description:'Request Ledger approval for a spending or income category matching rule',schema:categoryRule,write:true},
+ {name:'remove_category_rule',description:'Request Ledger approval to remove a category matching rule',schema:ruleId,write:true},
+ {name:'investment_funding',description:'Read investment funding totals and transfers for a year, including known originating accounts',schema:z.strictObject({...pageArgs,year})},
+ {name:'portfolio_account_breakdown',description:'Read each account’s portfolio value and net contributions on a specific date',schema:datedAccount},
+ {name:'daily_cash_flow',description:'Read dashboard income, spending, net cash flow and spending categories for a specific date',schema:datedAccount.omit({offset:true})},
  {name:'list_audit_actions',description:'Read the type and timestamp of recent Ledger changes',schema:z.strictObject(pageArgs)},
  {name:'create_spending_category',description:'Request Ledger approval for a new spending category',schema:categoryName,write:true},
  {name:'record_daily_activity',description:'Request Ledger approval to record an expense, income or internal transfer in EUR',schema:daily,write:true},
@@ -72,13 +100,106 @@ function requireApproval(found:unknown,expected:string,approve:(s:string)=>boole
 }
 function value(e:{valueEur:string|null}){return D(e.valueEur??0);}
 export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,approve:(s:string)=>boolean){
- const fields=args as {year?:number;offset?:number;account?:string;groupId?:string;eventId?:string;search?:string;days?:number|'all'};
- const y=fields.year??todayYear();
+ const fields=args as {year?:number;date?:string;offset?:number;account?:string;groupId?:string;eventId?:string;search?:string;days?:number|'all'};
+ const y=fields.year??(fields.date?Number(fields.date.slice(0,4)):todayYear());
  const from=fields.offset??0;
  const data=state(w,y);
  const api=workspaceActions({update:async operation=>operation(w)} as ClientVault);
 
  switch(name){
+ case 'create_manual_account':{
+   const input=createCashAccount.parse(args);
+   if(input.recordedOn>today())throw Error('Choose today or an earlier date');
+   if(data.accounts.some(a=>(a.displayName??a.account).toLowerCase()===input.displayName.toLowerCase()))throw Error('This account name is already in use');
+   if(!approve('Create manual account “'+input.displayName+'” with opening cash balance EUR '+input.amountEur+' on '+input.recordedOn+'?'))throw Error('User declined');
+   return api('account/cash-balance',input);
+ }
+ case 'set_manual_cash_balance':
+ case 'set_reported_account_balance':{
+   const isManual=name==='set_manual_cash_balance';
+   const input=isManual?updateCashBalance.parse(args):reportedBalance.parse(args);
+   const account=data.accounts.find(a=>a.account===input.account);
+   if(!account||input.recordedOn>today())throw Error('Choose a tracked account and a date today or earlier');
+   const label=account.displayName??account.account;
+   const source='source' in input?input.source:null;
+   if(!approve('Set '+(isManual?'the cash balance':'the reported total')+' for “'+label+'” to EUR '+input.amountEur+' on '+input.recordedOn+'?'+(source?' Source: '+source:'')))throw Error('User declined');
+   return api(isManual?'account/cash-balance':'account/valuation',input);
+ }
+ case 'remove_manual_cash_balance':
+ case 'remove_reported_account_balance':{
+   const input=accountArgs.parse(args);
+   const isManual=name==='remove_manual_cash_balance';
+   const prior=(isManual?w.cashBalances:w.accountValuations)?.find(a=>a.account===input.account);
+   if(!prior)return {unchanged:true};
+   if(!approve('Remove the '+(isManual?'manual cash balance':'provider-reported total')+' of EUR '+prior.amountEur+' for '+input.account+' recorded on '+prior.recordedOn+'?'))throw Error('User declined');
+   return api(isManual?'account/cash-balance/remove':'account/valuation/remove',input);
+ }
+ case 'income_summary':{
+   const rows=data.income.rows.filter(r=>!fields.account||r.account===fields.account);
+   const byCategory=new Map<string,ReturnType<typeof D>>();
+   for(const row of rows)if(row.amount!==null)byCategory.set(row.category,(byCategory.get(row.category)??D(0)).plus(row.amount));
+   return {year:y,total:rows.reduce((sum,row)=>sum.plus(row.amount??0),D(0)).toFixed(2),missingFx:rows.filter(r=>r.missingFx).length,
+     categories:[...byCategory].map(([category,total])=>({category,total:total.toFixed(2)})),rows:page(rows.map(r=>({...r,description:shortened(r.description)})),from)};
+ }
+ case 'create_income_category':{
+   const input=categoryName.parse(args);
+   if(data.incomeCategories.some(category=>category.toLowerCase()===input.name.toLowerCase()))throw Error('Category already exists');
+   if(!approve('Create income category “'+input.name+'”?'))throw Error('User declined');
+   return api('categories/create?year='+y,{...input,direction:'income'});
+ }
+ case 'set_income_category':{
+   const input=incomeCategory.parse(args);
+   const row=data.income.rows.find(r=>r.eventId===input.eventId);
+   if(!row||!data.incomeCategories.includes(input.category))throw Error('Select an income transaction and an existing category');
+   if(!approve('Change income category for “'+shortened(row.description)+'” from '+row.category+' to '+input.category+'?'))throw Error('User declined');
+   return api('category',{eventId:input.eventId,category:input.category});
+ }
+ case 'list_category_rules':{
+   const {direction}=z.object({direction:directions}).parse(args);
+   return page(w.rules.filter(rule=>(rule.direction??'spending')===direction),from);
+ }
+ case 'set_category_rule':{
+   const input=categoryRule.parse(args);
+   const categories=input.direction==='income'?data.incomeCategories:data.spendingCategories;
+   if(!categories.includes(input.category)||categoryMatchText(input.contains).length<2||/[\r\n]/.test(input.contains))throw Error('Choose an existing category and one matching phrase');
+   const previous=w.rules.find(rule=>(rule.direction??'spending')===input.direction
+     &&categoryMatchText(rule.contains)===categoryMatchText(input.contains));
+   if(!approve('Match '+input.direction+' using “'+input.contains+'” → “'+input.category+'”?'+
+      (previous?' This replaces the existing rule for '+previous.category+'.':' Matching past and future transactions are affected.')))throw Error('User declined');
+   return api('categories/rule',input);
+ }
+ case 'remove_category_rule':{
+   const {id}=ruleId.parse(args);
+   const rule=w.rules.find(item=>item.id===id);
+   if(!rule)return {unchanged:true};
+   if(!approve('Remove the '+(rule.direction??'spending')+' rule “'+rule.contains+'” → “'+rule.category+'”?'))throw Error('User declined');
+   return api('categories/rule/'+id,undefined,'DELETE');
+ }
+ case 'investment_funding':{
+   const {rows,...totals}=data.investmentFunding;
+   return {year:y,...totals,transfers:page(rows,from)};
+ }
+ case 'portfolio_account_breakdown':{
+   const {date,account}=datedAccount.parse(args);
+   if(date>today())throw Error('Choose today or an earlier date');
+   if(account&&!data.accounts.some(a=>a.account===account))throw Error('Account does not exist');
+   const {accounts,...totals}=portfolioHistory(w,account??'',1,date).history[0];
+   return {...totals,accounts:page(accounts,from)};
+ }
+ case 'daily_cash_flow':{
+   const {date,account}=datedAccount.omit({offset:true}).parse(args);
+   if(account&&!data.accounts.some(a=>a.account===account))throw Error('Account does not exist');
+   const ids=new Map(data.events.filter(event=>taxDate(event.date)===date&&(!account||event.account===account)).map(event=>[event.id,event]));
+   const expenses=data.expenses.rows.filter(row=>ids.has(row.eventId));
+   const income=[...ids.values()].filter(event=>event.kind==='INCOME');
+   const byCategory=new Map<string,ReturnType<typeof D>>();
+   for(const row of expenses)if(!row.missingFx)byCategory.set(row.category,(byCategory.get(row.category)??D(0)).plus(row.amount));
+   const earned=income.reduce((sum,event)=>sum.plus(event.valueEur??0),D(0));
+   const spent=[...byCategory.values()].reduce((sum,total)=>sum.plus(total),D(0));
+   return {date,income:earned.toFixed(2),spending:spent.toFixed(2),net:earned.minus(spent).toFixed(2),
+     missingFx:expenses.filter(row=>row.missingFx).length+income.filter(event=>event.valueEur===null).length,
+     categories:[...byCategory].map(([category,total])=>({category,total:total.toFixed(2)}))};
+ }
  case 'list_audit_actions':
    return page(w.history.slice().reverse().map(({action,createdAt})=>({action,createdAt})),from);
  case 'create_spending_category':{
@@ -114,7 +235,8 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return {years:data.years,accounts:data.accounts.length,statementAccounts:data.statementAccounts.length,vidAccounts:data.vidAccounts.length,
      vidLinked:data.vidAccounts.filter(a=>a.account).length,imports:data.imports.length,transactions:data.events.length,reviews:data.groups.reduce((n,g)=>n+g.items.length,0)};
  case 'list_accounts':
-   return {tracked:page(data.accountValues.map(a=>({account:a.account,amountEur:a.amountEur,reconstructed:a.reconstructed,reportedOn:a.report?.recordedOn,
+   return {tracked:page(data.accountValues.map(a=>({account:a.account,displayName:data.accounts.find(item=>item.account===a.account)?.displayName??null,amountEur:a.amountEur,reconstructed:a.reconstructed,reportedOn:a.report?.recordedOn,
+     manualCashBalance:a.manualBalance?{amountEur:a.manualBalance.amountEur,recordedOn:a.manualBalance.recordedOn,inUse:a.usesManualBalance}:null,
      statement:data.statementAccounts.filter(s=>s.account===a.account)})),from),vid:page(data.vidAccounts,from)};
  case 'list_imports':
    return page(data.imports.map(({id,filename,format,status,rowCount,createdAt,scope})=>({id,filename:shortened(filename),format,status,rowCount,createdAt,scope})),from);

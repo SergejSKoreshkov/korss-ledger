@@ -34,3 +34,41 @@ test('MCP can preview a statement, approve import, inspect its evidence and appl
  w.mcpPermissions=w.mcpPermissions.filter(s=>s!=='transaction_evidence');
  assert.throws(()=>runTool(w,'transaction_evidence',{year:2026,eventId},()=>false),/denied/);
 });
+
+test('manual-account tools require explicit permission and confirmation and preserve the spending ledger',async()=>{
+ const w=emptyWorkspace();
+ const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date());
+ const year=Number(date.slice(0,4));
+ const create={displayName:'Synthetic cash',amountEur:'100',recordedOn:date};
+ assert.throws(()=>runTool(w,'create_manual_account',create,()=>assert.fail()),/denied/);
+ w.mcpPermissions=['create_manual_account','set_manual_cash_balance','remove_manual_cash_balance','record_daily_activity','daily_cash_flow','list_accounts'];
+ await assert.rejects(async()=>runTool(w,'create_manual_account',create,()=>false),/declined/);
+ assert.equal(w.accounts.length,0);
+ const result=await runTool(w,'create_manual_account',create,()=>true) as {account:string};
+ const account=result.account;
+ const expense={kind:'EXPENSE',date,account,amount:'12.50',description:'Synthetic grocer',category:'Groceries'};
+ await runTool(w,'record_daily_activity',expense,()=>true);
+ assert.equal(state(w,year).accountValues[0].amountEur,'87.50');
+ const flow=await runTool(w,'daily_cash_flow',{date,account},()=>assert.fail()) as {spending:string};
+ assert.equal(flow.spending,'12.50');
+ await runTool(w,'set_manual_cash_balance',{account,amountEur:'90',recordedOn:date},()=>true);
+ assert.equal(state(w,year).accountValues[0].amountEur,'90.00');
+ assert.equal(state(w,year).expenses.total,'12.50');
+ await runTool(w,'remove_manual_cash_balance',{account},()=>true);
+ assert.equal(w.cashBalances?.length,0);
+ assert.equal(state(w,year).expenses.total,'12.50');
+});
+
+test('income category tools honor direction and expose categorized totals',async()=>{
+ const w=emptyWorkspace();
+ w.mcpPermissions=['create_manual_account','record_daily_activity','create_income_category','set_category_rule','income_summary','set_income_category'];
+ const date='2026-01-03';
+ const {account}=await runTool(w,'create_manual_account',{displayName:'Synthetic checking',amountEur:'0',recordedOn:date},()=>true) as {account:string};
+ await runTool(w,'create_income_category',{name:'Contract work'},()=>true);
+ await runTool(w,'set_category_rule',{direction:'income',category:'Contract work',contains:'contract payment',matchMode:'phrase'},()=>true);
+ await runTool(w,'record_daily_activity',{account,date,kind:'INCOME',description:'Client · contract payment',amount:'42'},()=>true);
+ await runTool(w,'record_daily_activity',{account,date,kind:'EXPENSE',description:'Service · contract payment',amount:'7'},()=>true);
+ const summary=await runTool(w,'income_summary',{year:2026,account},()=>assert.fail()) as {categories:{category:string;total:string}[]};
+ assert.deepEqual(summary.categories,[{category:'Contract work',total:'42.00'}]);
+ assert.equal(state(w,2026).expenses.rows[0].category,'Other');
+});

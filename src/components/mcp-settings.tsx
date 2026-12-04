@@ -26,12 +26,11 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
   useEffect(()=>{
     vault.read(w=>w.mcpPermissions??[]).then(setGrants).catch(()=>setStatus('Could not load permissions')).finally(()=>setBusy(false));
   },[vault]);
-  async function toggle(name:string,enabled:boolean){
+  async function savePermissions(change:(current:string[])=>string[]){
     setBusy(true);
     try{
       const updated=await vault.update(w=>{
-        const next=(w.mcpPermissions??[]).filter(x=>x!==name);
-        if(enabled)next.push(name);
+        const next=change(w.mcpPermissions??[]);
         w.mcpPermissions=next;
         return next;
       });
@@ -44,6 +43,12 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
         setStatus('Disconnected because all tool permissions were removed.');
       }
     }catch{setStatus('Could not save permissions');}finally{setBusy(false);}
+  }
+  function toggle(name:string,enabled:boolean){
+    return savePermissions(current=>enabled?[...new Set([...current,name])]:current.filter(item=>item!==name));
+  }
+  async function enableAll(){
+    await savePermissions(current=>[...new Set([...current,...definitions.map(tool=>tool.name)])]);
   }
   useEffect(()=>{
     if(!connected)return;
@@ -83,7 +88,13 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
     poll().catch(()=>{if(!controller.signal.aborted){setStatus('Disconnected. Check the local server, pairing key, and browser local-network permission.');setConnected(false);setLocalActive(false);setSecret('');}});
     return ()=>controller.abort();
   },[vault,connected,secret]);
-  const permissions=definitions.map(d=><label key={d.name}><input type="checkbox" disabled={busy} checked={grants.includes(d.name)} onChange={e=>void toggle(d.name,e.target.checked)}/> {d.description}</label>);
+  const enabledCount=definitions.filter(tool=>grants.includes(tool.name)).length;
+  const permissions=<>
+    <div className="panel-title"><span>{enabledCount} of {definitions.length} permissions enabled</span>
+      <button type="button" disabled={busy||enabledCount===definitions.length} onClick={()=>void enableAll()}>Enable all permissions</button>
+    </div>
+    {definitions.map(d=><label key={d.name}><input type="checkbox" disabled={busy} checked={grants.includes(d.name)} onChange={e=>void toggle(d.name,e.target.checked)}/> {d.description}</label>)}
+  </>;
   function disconnect(){
     stopChatGpt();
     setConnected(false);
@@ -92,7 +103,7 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
     setStatus('Disconnected.');
   }
   return <section className="panel"><h2>AI assistant access (MCP)</h2>
-    <p>Choose what a connected assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools.</p>
+    <p>Choose what a connected assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools. Ledger asks you to approve writes.</p>
     {!locked&&permissions}
     <ChatGptMcp vault={vault} scopes={grants} enabled={chatGpt} onEnd={stopChatGpt} onActive={setRemoteActive}/>
     <button disabled={locked||busy||!grants.length} onClick={()=>setChatGpt(true)}>Enable ChatGPT connection</button>

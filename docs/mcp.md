@@ -51,7 +51,7 @@ Protocol references: [stdio transport](https://modelcontextprotocol.io/specifica
 
 ## Tool permissions and workflows
 
-Every tool has a separate opt-in in Ledger. New tools start disabled. In ChatGPT, refresh the plugin's discovered tools after a server update, enable the tool permissions you want in Ledger, and authorize the connection again.
+Every tool has a separate opt-in in Ledger. New tools start disabled. **Enable all permissions** selects every currently published tool in a single save. In ChatGPT, refresh the plugin's discovered tools after a server update, enable the tool permissions you want in Ledger, and authorize the connection again.
 
 | Workflow | Tools |
 | --- | --- |
@@ -60,7 +60,9 @@ Every tool has a separate opt-in in Ledger. New tools start disabled. In ChatGPT
 | Review draft taxes | `tax_draft_status`, `list_tax_items`, `review_summary`, `list_review_groups`, `list_review_items`, `preview_review_group`, `apply_review_group`, `preview_review_item`, `apply_review_item` |
 | Organize spending | `spending_summary`, `merchant_review`, `preview_spending_category`, `apply_spending_category`, `add_merchant_rule`, `create_spending_category` |
 | Maintain accounts and statements | `link_vid_account`, `record_daily_activity`, `preview_statement_import`, `apply_statement_import` |
-| Read portfolio totals | `portfolio_summary` |
+| Read portfolio and dashboard history | `portfolio_summary`, `portfolio_account_breakdown`, `daily_cash_flow` |
+| Manage manual and reported balances | `create_manual_account`, `set_manual_cash_balance`, `remove_manual_cash_balance`, `set_reported_account_balance`, `remove_reported_account_balance` |
+| Read investment funding and organize income | `investment_funding`, `income_summary`, `create_income_category`, `set_income_category`, `list_category_rules`, `set_category_rule`, `remove_category_rule` |
 
 For a tax review, list groups, page through items, and fetch evidence for specific events. Preview the intended treatment with an evidence note. Pass the same input and returned token to the corresponding apply tool and approve the prompt in the unlocked Ledger tab. A changed decision or changed records require a fresh preview. Every write displays a confirmation in Ledger. Tax changes affect the draft.
 
