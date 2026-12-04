@@ -3,6 +3,7 @@ import {identifyRows} from './duplicates';
 import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
+import {holdingsAccount} from './holdings-import';
 import {reviewGroups} from './review-groups';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
@@ -344,8 +345,15 @@ export function rebuildRows(workspace: VaultWorkspace) {
     }
   }
   const catalog = discover(normalize(workspace.rows));
-  for (const account of new Set([...catalog.accounts,...bankSnapshots(workspace).map(item=>item.ledgerAccount)])) if (!workspace.accounts.some(item => item.account === account)) workspace.accounts.push(defaultAccount(account));
-  for (const key of catalog.assets) if (!workspace.assets.some(item => item.key === key)) workspace.assets.push(defaultAsset(key));
+  const snapshots=workspace.rows.filter(row=>row.format==='holdings-snapshot');
+  const accountNames=new Map(snapshots.map(row=>[holdingsAccount(row,hash),row.data.Account]));
+  const assetNames=new Map(snapshots.map(row=>[row.data['Asset Class']+':'+row.data.Instrument,row.data.Name]));
+  for (const account of new Set([...catalog.accounts,...bankSnapshots(workspace).map(item=>item.ledgerAccount)])) {
+    if (!workspace.accounts.some(item => item.account === account)) workspace.accounts.push({...defaultAccount(account),displayName:accountNames.get(account)??null});
+  }
+  for (const key of catalog.assets) {
+    if (!workspace.assets.some(item => item.key === key)) workspace.assets.push({...defaultAsset(key),name:assetNames.get(key)??null});
+  }
   return workspace.rows.length;
 }
 

@@ -1,6 +1,7 @@
 import { D, numberText as num, dateText, assetKey, isFiat } from './money';
 import { hash } from './parser';
 import {ledgerWalletEvent} from './ledger-wallet';
+import {holdingsEvents} from './holdings-import';
 import type { SourceRow, Event, Kind, ReviewValue, BrokerLot } from './types';
 const alias = (symbol: string) => ({ NTCOY:'NTCO', AVP:'NTCO', 'UNIT.OLD':'UNIT' }[symbol] || symbol);
 function base(row: SourceRow): Event {
@@ -118,13 +119,14 @@ function stockEvent(row: SourceRow): Event {
 }
 function DecimalMax(a: ReturnType<typeof D>,b: ReturnType<typeof D>) {return a.gt(b)?a.toFixed():b.toFixed();}
 export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue> = {}): Event[] {
- const main=rows.filter(r=>r.format!=='revolut-pnl'&&r.format!=='market-prices');
+ const main=rows.filter(r=>!['revolut-pnl','market-prices','holdings-snapshot'].includes(r.format));
  const events=main.map(r=>{
   if(r.format==='ledger-wallet')return ledgerWalletEvent(r);
   if(r.format==='revolut-account')return stockEvent(r);
   if(r.format.startsWith('bank-'))return bankEvent(r);
   return cryptoEvent(r);
  });
+ events.push(...holdingsEvents(rows.filter(row=>row.format==='holdings-snapshot'),hash));
  const pnl=rows.filter(r=>r.format==='revolut-pnl');const groups=new Map<string,SourceRow[]>();
  for(const row of pnl) {
   const r=row.data;const date=r['Date sold']||r.Date;const key=`${row.scope}|${date}|${alias(r.Symbol)}|${r._section}`;

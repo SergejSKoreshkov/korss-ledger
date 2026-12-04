@@ -90,7 +90,7 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
           if(qty.abs().lte('0.0000000001'))continue;
           const quote=price(key,day);
           if(quote===null||qty.lt(0)&&!key.startsWith('cash:')){missing++;continue;}
-          value=value.plus(qty.mul(quote.price));priced++;
+          value=value.plus(qty.mul(quote.price).toDecimalPlaces(2));priced++;
           if(quote.observedOn!==day)carried++;
         }
       }

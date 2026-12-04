@@ -14,14 +14,15 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const accounts=investmentAccounts(data.events,data.accounts);
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
+   const currency=(event.execution??event.statementValuation)?.currency;
+   if(currency&&isExchangeAsset(event.assetClass)){
+     const key=event.assetClass+':'+event.symbol;
+     const set=currencies.get(key)??new Set<string>();
+     set.add(currency);
+     currencies.set(key,set);
+   }
    for(const leg of event.legs){
      if((allHistory||event.date.slice(0,10)>=start)&&accounts.has(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
-     if(leg.asset.startsWith('cash:'))continue;
-     const currency=event.execution?.currency;
-     if(currency&&isExchangeAsset(leg.asset.split(':')[0])){
-       const set=currencies.get(leg.asset)??new Set<string>();
-       set.add(currency);currencies.set(leg.asset,set);
-     }
    }
  }
  const plan:Plan[]=[];let unmapped=0;

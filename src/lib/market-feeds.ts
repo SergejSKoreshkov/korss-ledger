@@ -22,7 +22,7 @@ export const cryptoIds:Record<string,string>={
  TIA:'celestia',TON:'the-open-network',UNI:'uniswap',USDC:'usd-coin',USDT:'tether',VNO:'veno-finance',VVS:'vvs-finance',WIF:'dogwifcoin',XRP:'ripple'
 };
 const european:Record<string,string>={BMW:'BMW.DE',E3G1:'E3G1.SG',MBG:'MBG.DE',P911:'P911.DE',VOW3:'VOW3.DE'};
-export const isExchangeAsset=(kind:string)=>['stock','bond','metal'].includes(kind);
+export const isExchangeAsset=(kind:string)=>['stock','fund','bond','metal'].includes(kind);
 export function resolveMarket(key:string, currencies:string[], override?:string|null):MarketRequest|null {
  const [kind,symbol]=key.split(':');
  if(!symbol)return null;
@@ -33,7 +33,7 @@ export function resolveMarket(key:string, currencies:string[], override?:string|
  }
  if(!isExchangeAsset(kind)||currencies.length!==1)return null;
  const [currency]=currencies;
- const ticker=override||(kind==='stock'?european[symbol]||(symbol.includes('.')||currency==='USD'?symbol:null):null);
+ const ticker=override||(kind==='stock'&&european[symbol])||(symbol.includes('.')||kind==='stock'&&currency==='USD'?symbol:null);
  return ticker&&marketRequest.shape.symbol.safeParse(ticker).success?{provider:'yahoo',symbol:ticker,currency}:null;
 }
 const isPrice=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;

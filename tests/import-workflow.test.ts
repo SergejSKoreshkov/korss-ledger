@@ -24,6 +24,23 @@ function fixture() {
   return {workspace,api,add};
 }
 
+test('imports named positions and dated prices without creating buys or duplicating holdings',()=>{
+  const {workspace,add}=fixture();
+  const header='Snapshot Date,Account,Asset Class,Instrument,Name,Quantity,Unit Price,Currency\n';
+  const first='2026-01-03,Example Investments,stock,TEST.RG,Example share,2,10,EUR\n';
+  add('snapshot.csv',header+first);
+  assert.equal(add('same.csv',header+first).preview.duplicates,1);
+  add('later-snapshot.csv',header+'2026-01-04,Example Investments,stock,TEST.RG,Example share,3,12,EUR\n');
+  const data=state(workspace,2026);
+  assert.equal(data.accounts[0].displayName,'Example Investments');
+  assert.equal(data.holdings[0].name,'Example share');
+  assert.equal(data.holdings[0].quantity,'3');
+  assert.equal(data.holdings[0].value,'36.00');
+  assert.deepEqual(portfolioHistory(workspace,'','all','2026-01-04').history.map(day=>day.value),['20.00','36.00']);
+  assert.equal(data.tax.lines.length,0);
+  assert.equal(planMarkets(data,true).plan[0].request.symbol,'TEST.RG');
+});
+
 test('imports Ledger Wallet history, counts fees once and deduplicates refreshed exports',()=>{
   const {workspace,add}=fixture();
   const header='Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name,Account xpub,Countervalue Ticker,Countervalue at Operation Date,Countervalue at CSV Export\n';

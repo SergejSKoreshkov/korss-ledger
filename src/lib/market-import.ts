@@ -2,7 +2,7 @@ import {D} from './money';
 import type {FxValue, Row, SourceRow} from './types';
 import type {PricePoint} from './price-history';
 
-const marketInstrument = /^(stock|bond|metal|crypto):[A-Z0-9][A-Z0-9._-]{0,29}$/;
+const marketInstrument = /^(stock|fund|bond|metal|crypto):[A-Z0-9][A-Z0-9._=-]{0,29}$/;
 const decimal = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 const observationHeaders = ['instrument','date','close','currency'];
 
@@ -10,7 +10,7 @@ export function marketCsv(columns:string[][], filename:string):Row[]|null {
   const [header,...entries] = columns;
   const keys=header.map(field=>field.trim().toLowerCase());
   // A single-instrument CSV needs an explicit currency and instrument in its filename.
-  const ticker=/^(stock|bond|metal|crypto)-([A-Z0-9][A-Z0-9._-]{0,29})-([A-Z]{3})\.csv$/i.exec(filename);
+  const ticker=/^(stock|fund|bond|metal|crypto)-([A-Z0-9][A-Z0-9._=-]{0,29})-([A-Z]{3})\.csv$/i.exec(filename);
   const explicit=observationHeaders.every(key=>keys.includes(key));
   const history=keys.includes('date')&&keys.includes('close')&&keys.includes('open')&&keys.includes('high')&&keys.includes('low');
   if(!explicit&&!history)return null;

@@ -5,6 +5,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import {marketCsv} from './market-import';
 import {bankCsv, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
 import {ledgerWalletCsv} from './ledger-wallet';
+import {holdingsCsv} from './holdings-import';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
 export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main'): ParsedFile {
@@ -21,6 +22,8 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
  if (!csv.length) throw new Error('Empty CSV.');
  const wallet = ledgerWalletCsv(csv, scope, hash);
  if (wallet) return wallet;
+ const holdings = holdingsCsv(csv);
+ if (holdings) return statementRows(holdings,'holdings-snapshot',scope);
  let format: Format;
  if (csv[0][0] === 'Income from Sells') format = 'revolut-pnl';
  else if (csv[0].includes('Ticker') && csv[0].includes('FX Rate')) format = 'revolut-account';
@@ -65,7 +68,7 @@ function statementRows(data: Row[], format: Format, scope: string): ParsedFile {
   const content = JSON.stringify(item);
   const occurrence = (seen.get(content) ?? 0) + 1;
   seen.set(content, occurrence);
-  return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (format==='bank-csv'||format==='market-prices'?2:1), data: item};
+  return {fingerprint: hash([scope,format,content,occurrence].join('|')), format, scope, line: index + (['bank-csv','market-prices','holdings-snapshot'].includes(format)?2:1), data: item};
  });
  const dates = rows.map(row=>row.data.Date).sort();
  return {format, rows, summary:{rows:rows.length,from:dates[0]??null,to:dates.at(-1)??null}, warnings:[]};

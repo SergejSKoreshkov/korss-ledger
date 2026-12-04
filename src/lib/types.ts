@@ -1,10 +1,10 @@
-export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'ledger-wallet' | 'market-prices' | 'bank-swedbank' | 'bank-csv' | 'bank-camt' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
+export type Format = 'revolut-account' | 'revolut-pnl' | 'cdc-crypto' | 'cdc-cash' | 'cdc-card' | 'ledger-wallet' | 'holdings-snapshot' | 'market-prices' | 'bank-swedbank' | 'bank-csv' | 'bank-camt' | 'eds-annual' | 'eds-accounts' | 'evidence-image';
 export type Row = Record<string, string>;
 export type SourceRow = { fingerprint: string; format: Format; scope: string; line: number; data: Row };
 export type ParsedFile = { format: Format; rows: SourceRow[]; summary: Record<string, unknown>; warnings: string[] };
 export type Kind = 'INCOME'|'BUY'|'SELL'|'SWAP'|'REWARD'|'CASHBACK'|'DIVIDEND'|'FEE'|'DEPOSIT'|'WITHDRAWAL'|'TRANSFER_IN'|'TRANSFER_OUT'|'INTERNAL'|'EXPENSE'|'REFUND'|'CORPORATE'|'OTHER';
 export type Leg = { asset: string; quantity: string };
-export type AssetClass = 'stock'|'bond'|'metal'|'crypto'|'cash';
+export type AssetClass = 'stock'|'fund'|'bond'|'metal'|'crypto'|'cash';
 export type BrokerLot = { acquired: string; quantity: string; cost: string; currency: string; country: string };
 export type Event = {
  id: string; account: string; date: string; kind: Kind; description: string; symbol: string; assetClass: AssetClass;
