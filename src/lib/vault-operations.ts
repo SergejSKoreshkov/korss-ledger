@@ -83,6 +83,30 @@ export function workspaceActions(vault: ClientVault) {
         const current = state(workspace, year);
         if (!current.vidAccounts.some(item => item.id === id) || !current.accounts.some(item => item.account === account)) throw Error('Choose an imported VID record and a tracked account.');
         workspace.vidLinks = {...workspace.vidLinks, [id]:account};
+      } else if(path==='account/cash-balance'){
+        const inputData=z.object({account:accountName.optional(),displayName:z.string().trim().min(1).max(120).optional(),
+          amountEur:z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/),recordedOn:z.iso.date()}).parse(input);
+        if(inputData.recordedOn>taxDate(new Date().toISOString()))throw Error('Choose today or an earlier date.');
+        const current=state(workspace,year);
+        let account=inputData.account;
+        if(account){
+          if(!current.accounts.some(item=>item.account===account))throw Error('Choose a tracked account.');
+        }else{
+          if(!inputData.displayName)throw Error('Enter an account name.');
+          if(current.accounts.some(item=>(item.displayName??item.account).toLowerCase()===inputData.displayName?.toLowerCase()))throw Error('This account name is already in use.');
+          account='manual-'+crypto.randomUUID();
+          workspace.accounts.push({...defaultAccount(account),displayName:inputData.displayName});
+        }
+        const {amountEur,recordedOn}=inputData;
+        const includedManualEntries=workspace.manual.filter(event=>event.account===account&&taxDate(event.date)===recordedOn).map(event=>event.id);
+        const balances=workspace.cashBalances??[];
+        replaceRecord(balances,item=>item.account===account,{account,amountEur,recordedOn,includedManualEntries});
+        workspace.cashBalances=balances;
+        record(workspace,'account.cash-balance',{account,amountEur,recordedOn});
+      } else if(path==='account/cash-balance/remove'){
+        const {account}=z.object({account:accountName}).parse(input);
+        workspace.cashBalances=workspace.cashBalances?.filter(item=>item.account!==account);
+        record(workspace,'account.cash-balance.remove',{account});
       } else if (path === 'account/valuation') {
         const data=z.object({account:accountName,amountEur:z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/),recordedOn:z.iso.date(),source:z.string().trim().min(2).max(100)}).parse(input);
         if (!state(workspace,year).accounts.some(item=>item.account===data.account)) throw Error('Choose a tracked account.');

@@ -35,8 +35,39 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
     </details>
     <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button></form>
 }
+export function CashBalanceForm({data,account,save,close}:{data:Data;account?:string;save:Save;close?:()=>void}){
+  const [selected,select]=useState(account??'');
+  const [saving,setSaving]=useState(false);
+  const current=data.accountValues.find(item=>item.account===selected);
+  const cash=data.holdings.find(item=>item.account===selected&&item.key==='cash:EUR');
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date());
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const form=event.currentTarget;
+    const fields=Object.fromEntries(new FormData(form));
+    setSaving(true);
+    try{
+      if(await save('account/cash-balance',{...fields,account:selected||undefined,amountEur:String(fields.amountEur).trim().replace(',','.')})){
+        if(!selected)form.reset();
+        close?.();
+      }
+    }finally{setSaving(false);}
+  }
+  return <form className="form-grid" onSubmit={submit}>
+    {account?<strong>{data.accounts.find(item=>item.account===account)?.displayName||accountName(account)}</strong>:<label>Account<select value={selected} onChange={event=>select(event.target.value)}><option value="">New manual account</option>{data.accounts.map(item=><option key={item.account} value={item.account}>{item.displayName||accountName(item.account)}</option>)}</select></label>}
+    {!selected&&<label>Account name<input name="displayName" placeholder="Cash or savings" maxLength={120} required/></label>}
+    <label>Actual cash balance in EUR<input key={selected} name="amountEur" defaultValue={cash&&cash.value!==null?cash.value:''} inputMode="decimal" required/></label>
+    <label>Balance date<input name="recordedOn" type="date" defaultValue={today} max={today} required/></label>
+    {current?.manualBalance&&<small>Last manual balance recorded on {current.manualBalance.recordedOn}{current.usesManualBalance?'':'. A newer provider balance is in use'}.</small>}
+    <div><button type="submit" className="primary" disabled={saving}>Save cash balance</button>
+    {current?.manualBalance&&<button type="button" disabled={saving} onClick={async()=>{if(await save('account/cash-balance/remove',{account:selected}))close?.();}}>Remove manual balance</button>}</div>
+  </form>;
+}
+
 export function Accounts({data,save,openImports}:{data:Data;save:Save;openImports:()=>void}){
-  return <><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
+  return <><section className="panel"><h2>Manual cash balances</h2>
+    <p>Set a dated EUR balance for an account you manage manually. Later expenses, income and transfers update it. Saving a balance does not create an expense.</p>
+    <CashBalanceForm data={data} save={save}/></section><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
     {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
       <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/>{data.statementAccounts.filter(item=>item.account===a.account).map(item=><small key={item.currency}>Swedbank {item.position} balance · {item.currency} · {item.date}</small>)}</label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
     {!!data.accounts.length&&<details className="account-valuations">
@@ -57,7 +88,7 @@ export function Accounts({data,save,openImports}:{data:Data;save:Save;openImport
         </form>;
       })}
     </details>}
-    {!data.accounts.length&&<p>Import a statement or record your first entry to create an account.</p>}</section>
+    {!data.accounts.length&&<p>Set a manual balance, import a statement, or record your first entry to create an account.</p>}</section>
     <section className="panel">
       <div className="panel-title"><h2>VID account register</h2><button onClick={openImports}>Import VID account list</button></div>
       <p>Upload the account-register XML exported from VID EDS. An account record can be linked to bank activity. Investment-account status requires separate registration evidence.</p>

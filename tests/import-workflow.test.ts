@@ -335,3 +335,36 @@ test('attributes Swedbank micro-investment routing to the source and counts dire
  assert.equal(data.expenses.total,'0.00');
  assert.equal(data.income.total,'0.00');
 });
+
+test('manual EUR balances track later expenses, including new entries on the same day',async()=>{
+ const {workspace,api}=fixture();
+ const day=taxDate(new Date().toISOString());
+ const year=Number(day.slice(0,4));
+ await api('account/cash-balance',{displayName:'Cash wallet',amountEur:'100',recordedOn:day});
+ const account=state(workspace,year).accounts[0].account;
+ const balance=()=>state(workspace,year).accountValues[0].amountEur;
+ assert.equal(balance(),'100.00');
+ const expense=(amount:string)=>api('daily',{account,amount,date:day,description:'Recorded expense',kind:'EXPENSE',category:'Groceries'});
+ await expense('12.50');
+ assert.equal(balance(),'87.50');
+ assert.equal(state(workspace,year).expenses.total,'12.50');
+ await api('account/cash-balance',{account,amountEur:'200',recordedOn:day});
+ assert.equal(balance(),'200.00');
+ await expense('3');
+ assert.equal(balance(),'197.00');
+ assert.equal(state(workspace,year).expenses.total,'15.50');
+ assert.deepEqual(state(workspace,year).holdings.map(h=>h.key),['cash:EUR']);
+});
+
+test('a later EUR closing statement supersedes a manual balance on the same account',async()=>{
+ const {workspace,api,add}=fixture();
+ const header='Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;\n';
+ add('opening.csv',header+'LV00TEST1234;86;01.01.2026;;Beigu atlikums;50,00;EUR;K;;LS;\n');
+ const account=state(workspace,2026).accounts[0].account;
+ await api('account/cash-balance',{account,amountEur:'90',recordedOn:'2026-01-02'});
+ assert.equal(state(workspace,2026).accountValues[0].amountEur,'90.00');
+ add('closing.csv',header+'LV00TEST1234;86;03.01.2026;;Beigu atlikums;25,00;EUR;K;;LS;\n');
+ const after=state(workspace,2026).accountValues[0];
+ assert.equal(after.amountEur,'25.00');
+ assert.equal(after.usesManualBalance,false);
+});

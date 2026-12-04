@@ -36,6 +36,7 @@ export const defaultSettings = {
 };
 
 type AccountValuation = {account:string;amountEur:string;recordedOn:string;source:string};
+type CashBalance = {account:string;amountEur:string;recordedOn:string;includedManualEntries:string[]};
 
 export type VaultWorkspace = {
   version: 1;
@@ -45,6 +46,7 @@ export type VaultWorkspace = {
   incomeCategories?: string[];
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
+  cashBalances?: CashBalance[];
   imports: ImportBatch[];
   identities: {key: string; fingerprint: string}[];
   rows: (SourceRow & {batchId: string})[];
@@ -469,6 +471,23 @@ export function state(workspace: VaultWorkspace, year: number) {
     }
     positionMap.set(account+'|'+key,{account,key,quantity:quantity.toFixed(),warning:null});
   }
+  const manualBalances=new Map((workspace.cashBalances??[]).map(balance=>[balance.account,balance]));
+  const activeManualBalances=new Map<string,CashBalance>();
+  for(const [account,balance] of manualBalances){
+    if(bankBalances.some(bank=>bank.ledgerAccount===account&&bank.currency==='EUR'&&bank.date>balance.recordedOn))continue;
+    const included=new Set(balance.includedManualEntries);
+    let quantity=D(balance.amountEur);
+    for(const event of events){
+      if(event.account!==account)continue;
+      const day=taxDate(event.date);
+      const newSameDay=day===balance.recordedOn&&event.rawKind==='manual'&&!included.has(event.id);
+      if(day<=today&&(day>balance.recordedOn||newSameDay)){
+        for(const leg of event.legs)if(leg.asset==='cash:EUR')quantity=quantity.plus(leg.quantity);
+      }
+    }
+    activeManualBalances.set(account,balance);
+    positionMap.set(account+'|cash:EUR',{account,key:'cash:EUR',quantity:quantity.toFixed(),warning:null});
+  }
   const holdings = [...positionMap.values()].map(position => {
     const setting = assets.find(item => item.key === position.key);
     const quote = workspace.quotes.find(item => item.assetKey === position.key);
@@ -502,9 +521,11 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   const accountValues=accounts.map(({account})=>{
     const saved=recorded.get(account);
-    const report=saved&&(currentMarkets.get(account)??'')<=saved.recordedOn?saved:null;
+    const manualBalance=activeManualBalances.get(account);
+    const report=saved&&(currentMarkets.get(account)??'')<=saved.recordedOn&&
+      (!manualBalance||saved.recordedOn>manualBalance.recordedOn)?saved:null;
     const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
-    return {account,amountEur:report?.amountEur??reconstructed,reconstructed,report};
+    return {account,amountEur:report?.amountEur??reconstructed,reconstructed,report,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);

@@ -13,7 +13,7 @@ export function tint(key:string){
   const known:Record<string,string>={revolut:hues[0],cdc:hues[1],'cdc-card':hues[4]};
   return known[key.split(':').at(-1)!]||hues[[...key].reduce((n,c)=>n+c.charCodeAt(0),0)%hues.length];
 }
-export default function Balance({data,navigate,openEvent,entry}:{data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void}){
+export default function Balance({data,navigate,openEvent,entry,editBalance}:{data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void;editBalance:(account:string)=>void}){
   const days=data.events.map(e=>taxDate(e.date));
   const today=taxDate(new Date().toISOString());
   const expenseById=new Map(data.expenses.rows.map(row=>[row.eventId,row]));
@@ -62,6 +62,7 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
   const total=valued.reduce((sum,item)=>sum+Number(item.amountEur),0);
   const amount=(account:string)=>Number(valueByAccount.get(account)?.amountEur??0);
   const currentReport=selected?valueByAccount.get(selected)?.report:null;
+  const manualBalance=selected?valueByAccount.get(selected):null;
   const reports=valued.filter(item=>item.report).length;
   const unpriced=activeHoldings.filter(item=>item.value===null&&!valueByAccount.get(item.account)?.report).length;
   const weights=accounts.map(a=>Math.max(0,amount(a)));
@@ -99,6 +100,7 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
     </section>
     <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · {currentReport?'Reported balance':'Latest available value'}</small><h2>{valued.length?euro(total):'—'}</h2>
     {currentReport?<small>{currentReport.source} · recorded {currentReport.recordedOn}</small>:!!reports&&<small>Includes {reports} dated provider {reports===1?'balance':'balances'}.</small>}
+    {manualBalance?.usesManualBalance&&<small>Manual cash balance from {manualBalance.manualBalance?.recordedOn}, updated by later activity.</small>}
     {!!unpriced&&<small>{unpriced} unpriced positions</small>}
     <svg viewBox="0 0 400 62" preserveAspectRatio="none" className="flow-line inspect-chart" role="img" aria-label="Cumulative recorded net cash flow this month"
       onPointerMove={event=>{if(event.pointerType==='mouse')hoverDay(chartDay(chartPosition(event)));}}
@@ -130,7 +132,7 @@ export default function Balance({data,navigate,openEvent,entry}:{data:Data;navig
       <p>These accounts are in your VID register. Import a matching statement to add their balances and spending.</p>
       <ul>{needsStatement.map(account=><li key={account.id}><strong>{account.institution} · •••• {account.lastFour}</strong><small>{account.type||'VID account'}</small></li>)}</ul>
     </section>}
-    {selected&&<button onClick={()=>select('')}>Clear account filter</button>}
+    {selected&&<div className="chart-controls"><button onClick={()=>editBalance(selected)}>Update cash balance</button><button onClick={()=>select('')}>Clear account filter</button></div>}
     <div className="balance-title"><h2>Operations</h2><small>Daily income and spending</small></div>
     <div className="pulse" role="group" aria-label="Daily income and spending" onPointerLeave={()=>hoverDay(null)}>
       {flows.map((d,i)=><button type="button" key={i} tabIndex={-1} aria-pressed={selectedDay===i}
