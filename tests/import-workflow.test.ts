@@ -73,6 +73,30 @@ test('values an existing USD Ledger Wallet import in Overview and Evolution with
   assert.equal(workspace.cashBalances?.[0].account,placeholder);
 });
 
+test('uses exact dated prices and continues fetching API prices for active bonds and metals',async()=>{
+  const {workspace,api,add}=fixture();
+  for(const [assetClass,symbol] of [['bond','TESTBOND'],['metal','TESTMETAL']]){
+    await api('manual',{date:'2026-01-02',description:'Opening holding',kind:'TRANSFER_IN',account:'Other investments',
+      symbol,assetClass,quantity:'2',gross:'0'});
+    await api('asset',{key:assetClass+':'+symbol,provider:'manual',manualPrice:'10',priceDate:'2026-01-03',
+      marketSymbol:assetClass==='bond'?'BND':'TEST.MI',marketCurrency:'EUR'});
+    add(symbol+'-prices.csv','Instrument,Date,Close,Currency\n'+assetClass+':'+symbol+',2026-01-02,8,EUR\n');
+    workspace.marketSeries??={};
+    workspace.marketSeries[assetClass+':'+symbol]={request:{provider:'yahoo',symbol:'TEST',currency:'EUR'},
+      fetchedAt:'2026-01-04T12:00:00Z',points:[
+        {day:'2026-01-02',price:'12',source:'Yahoo Finance close'},
+        {day:'2026-01-03',price:'12',source:'Yahoo Finance close'},
+        {day:'2026-01-04',price:'11',source:'Yahoo Finance close'}
+      ]};
+  }
+  const data=state(workspace,2026);
+  assert.equal(data.accountValues[0].amountEur,'44.00');
+  assert.deepEqual(portfolioHistory(workspace,'','all','2026-01-04').history.map(point=>point.value),['32.00','40.00','44.00']);
+  const plan=planMarkets(data,true).plan;
+  assert(plan.some(item=>item.key==='bond:TESTBOND'&&item.request.symbol==='BND'&&item.request.history==='all'));
+  assert(plan.some(item=>item.key==='metal:TESTMETAL'&&item.request.symbol==='TEST.MI'));
+});
+
 test('reconciles bank history, classifies spending with editable rules and links a VID account',async()=>{
   const {workspace,api,add}=fixture();
   const header='Date;Description;Amount;Currency;Account;Reference;Kind\n';

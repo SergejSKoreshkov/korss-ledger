@@ -2,7 +2,7 @@ import {D} from './money';
 import {shiftDay} from './price-history';
 import {cryptoPoints,euroRate,marketToday,yahooPoints,type MarketRequest} from './market-feeds';
 
-const krakenPairs:Record<string,string>={bitcoin:'XBTEUR',ethereum:'ETHEUR',solana:'SOLEUR',ripple:'XRPEUR',litecoin:'LTCEUR',chainlink:'LINKEUR',dogecoin:'DOGEEUR',polkadot:'DOTEUR',cardano:'ADAEUR',tether:'USDTEUR','usd-coin':'USDCEUR'};
+const krakenPairs:Record<string,string>={bitcoin:'XBTEUR',ethereum:'ETHEUR',solana:'SOLEUR',ripple:'XRPEUR',litecoin:'LTCEUR',chainlink:'LINKEUR',dogecoin:'DOGEEUR',polkadot:'DOTEUR',cardano:'ADAEUR',tether:'USDTEUR','usd-coin':'USDCEUR','the-open-network':'TONEUR',near:'NEAREUR'};
 
 async function krakenHistory(id:string,today:string,start:string){
  const pair=krakenPairs[id];
@@ -21,7 +21,7 @@ async function publicData(url:string,headers?:Record<string,string>){
 }
 const cryptoTickers:Record<string,string>={bitcoin:'BTC-EUR',ethereum:'ETH-EUR',solana:'SOL-EUR','crypto-com-chain':'CRO-EUR',ripple:'XRP-EUR',
  litecoin:'LTC-EUR',chainlink:'LINK-EUR',dogecoin:'DOGE-EUR',polkadot:'DOT-EUR',cardano:'ADA-EUR',tether:'USDT-EUR','usd-coin':'USDC-EUR',
- 'shiba-inu':'SHIB-EUR',near:'NEAR-EUR',celestia:'TIA-EUR',helium:'HNT-EUR',thorchain:'RUNE-EUR',cosmos:'ATOM-EUR',binancecoin:'BNB-EUR'};
+ 'shiba-inu':'SHIB-EUR',near:'NEAR-EUR',celestia:'TIA-EUR',helium:'HNT-EUR',thorchain:'RUNE-EUR',cosmos:'ATOM-EUR',binancecoin:'BNB-EUR',algorand:'ALGO-EUR'};
 
 async function yahooChart(symbol:string,start:string,today:string){
  const epoch=(day:string)=>Date.parse(day+'T00:00:00Z')/1000;

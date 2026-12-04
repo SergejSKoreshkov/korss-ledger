@@ -183,7 +183,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    const {date,account}=datedAccount.parse(args);
    if(date>today())throw Error('Choose today or an earlier date');
    if(account&&!data.accounts.some(a=>a.account===account))throw Error('Account does not exist');
-   const {accounts,...totals}=portfolioHistory(w,account??'',1,date).history[0];
+   const {accounts,actions:_,...totals}=portfolioHistory(w,account??'',1,date).history[0];
    return {...totals,accounts:page(accounts,from)};
  }
  case 'daily_cash_flow':{
@@ -244,7 +244,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return page(data.holdings.filter(h=>!fields.account||h.account===fields.account)
      .map(({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})=>({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})),from);
  case 'portfolio_history':
-   return page(portfolioHistory(w,fields.account??'',fields.days??90).history.map(({accounts:_,...point})=>point),from);
+   return page(portfolioHistory(w,fields.account??'',fields.days??90).history.map(({accounts:_,actions:_actions,...point})=>point),from);
  case 'list_transactions':
    return page(data.events.filter(e=>taxDate(e.date).startsWith(String(y))&&(!fields.account||e.account===fields.account)
      &&(!fields.search||[e.description,e.symbol,e.rawKind].some(f=>f.toLowerCase().includes(fields.search!.toLowerCase()))))

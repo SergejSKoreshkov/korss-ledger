@@ -1,31 +1,74 @@
 import {D,taxDate} from './money';
 import {lastKnownPrice,priceLookup,shiftDay,type PricePoint} from './price-history';
-import type {Event} from './types';
+import type {AccountPolicy, Event} from './types';
 
 export type ReportedAccountValue={account:string;day:string;amountEur:string};
 export function includesInvestmentAccount(account:string,selected=''){
   return selected ? account===selected : /:(revolut|cdc|ledger-wallet)$/.test(account);
 }
 
-export function evolution(events:Event[],prices:PricePoint[],end:string,days:number,account:string,reported:ReportedAccountValue[]=[]){
+export function investmentAccounts(events:Event[], policies:AccountPolicy[]) {
+  const accounts=new Set(policies.filter(item=>item.regime==='investment'||includesInvestmentAccount(item.account)).map(item=>item.account));
+  for(const event of events){
+    if(includesInvestmentAccount(event.account)||event.legs.some(leg=>!leg.asset.startsWith('cash:'))||
+      event.assetClass!=='cash'&&['BUY','SELL','DIVIDEND','TRANSFER_IN','TRANSFER_OUT'].includes(event.kind))accounts.add(event.account);
+  }
+  return accounts;
+}
+
+export function portfolioAction(event:Event) {
+  if(event.kind==='BUY')return 'Buy';
+  if(event.kind==='SELL')return 'Sell';
+  if(event.kind==='DIVIDEND')return 'Dividend';
+  if(event.kind==='SWAP')return 'Swap';
+  if(['TRANSFER_IN','TRANSFER_OUT','DEPOSIT','WITHDRAWAL'].includes(event.kind)||
+    event.kind==='INTERNAL'&&(/transfer/i.test(event.rawKind)||event.legs.length>0&&/top.?up|manual/i.test(event.rawKind)))return 'Transfer';
+  return null;
+}
+
+export function evolution(events:Event[],prices:PricePoint[],end:string,days:number,account:string,reported:ReportedAccountValue[]=[],included=investmentAccounts(events,[])){
   const first=shiftDay(end,1-days);
-  const ordered=events.filter(event=>includesInvestmentAccount(event.account,account))
+  const inPortfolio=(name:string)=>account?name===account:included.has(name)||includesInvestmentAccount(name);
+  const ordered=events.filter(event=>inPortfolio(event.account)&&taxDate(event.date)<=end)
     .map(event=>({event,day:taxDate(event.date)})).sort((a,b)=>a.day.localeCompare(b.day));
   const price=lastKnownPrice(prices), transactionPrice=priceLookup(prices);
   const providerTotals=new Map<string,Map<string,string>>();
   for(const report of reported){
-    if(!includesInvestmentAccount(report.account,account))continue;
+    if(!inPortfolio(report.account)||report.day<first||report.day>end)continue;
     const values=providerTotals.get(report.day)??new Map<string,string>();
     values.set(report.account,report.amountEur);
     providerTotals.set(report.day,values);
   }
   const balances=new Map<string,Map<string,ReturnType<typeof D>>>();
   const contributions=new Map<string,ReturnType<typeof D>>();
+  const actions=new Map<string,{id:string;account:string;label:NonNullable<ReturnType<typeof portfolioAction>>;symbol:string;description:string}[]>();
+  const periodAccounts=new Set([...providerTotals.values()].flatMap(values=>[...values.keys()]));
+  const opening=new Map<string,Map<string,ReturnType<typeof D>>>();
+  for(const {event,day} of ordered){
+    if(day<first){
+      const position=opening.get(event.account)??new Map<string,ReturnType<typeof D>>();
+      for(const leg of event.legs)position.set(leg.asset,(position.get(leg.asset)??D(0)).plus(leg.quantity));
+      opening.set(event.account,position);
+      continue;
+    }
+    periodAccounts.add(event.account);
+    const label=portfolioAction(event);
+    if(label){
+      const entries=actions.get(day)??[];
+      entries.push({id:event.id,account:event.account,label,symbol:event.symbol,description:event.description});
+      actions.set(day,entries);
+    }
+  }
+  for(const [name,positions] of opening){
+    if([...positions.values()].some(quantity=>quantity.abs().gt('0.0000000001')))periodAccounts.add(name);
+  }
   let cursor=0,unknownFlows=0;
   const history=[];
   const interval=Math.max(1,Math.ceil(days/3000));
-  for(let i=0;i<days;i=i===days-1?days:Math.min(i+interval,days-1)){
-    const day=shiftDay(first,i);
+  const chartDays=new Set([...actions.keys(),...providerTotals.keys(),end]);
+  for(let i=0;i<days;i+=interval)chartDays.add(shiftDay(first,i));
+  for(const point of prices)if(point.day>=first&&point.day<=end&&/^(Manual|Imported close|Statement )/.test(point.source))chartDays.add(point.day);
+  for(const day of [...chartDays].sort()){
     while(cursor<ordered.length&&ordered[cursor].day<=day){
       const {event:e,day:date}=ordered[cursor++];
       const positions=balances.get(e.account)??new Map<string,ReturnType<typeof D>>();
@@ -39,7 +82,7 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
       }else if(e.kind==='TRANSFER_IN'||e.kind==='TRANSFER_OUT')unknownFlows++;
     }
     const reportedToday=providerTotals.get(day);
-    const accountValues=[...new Set([...balances.keys(),...reportedToday?.keys()??[]])].map(name=>{
+    const accountValues=[...new Set([...balances.keys(),...periodAccounts])].filter(name=>periodAccounts.has(name)).map(name=>{
       const reported=reportedToday?.get(name);
       let value=D(0),priced=0,missing=0,carried=0;
       if(reported===undefined){
@@ -60,7 +103,7 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
     history.push({day,value:valued.length?total.toFixed(2):null,
       missing:accountValues.reduce((sum,item)=>sum+item.missing,0),
       carried:accountValues.reduce((sum,item)=>sum+item.carried,0),
-      reportedAccounts:reportedToday?.size??0,contributions:net.toFixed(2),unknownFlows,accounts:accountValues});
+      reportedAccounts:reportedToday?.size??0,contributions:net.toFixed(2),unknownFlows,accounts:accountValues,actions:actions.get(day)??[]});
   }
   return history;
 }

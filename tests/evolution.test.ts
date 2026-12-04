@@ -66,3 +66,16 @@ test('returns account contributions and valuation evidence summing to the select
  ]);
  assert.equal(evolution(rows,[],'2026-01-02',2,'main:cdc',reported)[1].accounts.length,1);
 });
+
+test('keeps investment accounts and transaction markers available throughout the selected period',()=>{
+ const entries=[
+  event('2026-01-01',{account:'manual-invest',kind:'TRANSFER_IN',legs:[{asset:'metal:GOLD',quantity:'2'}]}),
+  event('2026-01-02',{kind:'DIVIDEND',legs:[{asset:'cash:EUR',quantity:'5'}]}),
+  event('2026-01-03',{account:'manual-invest',kind:'SELL',legs:[{asset:'metal:GOLD',quantity:'-2'}]}),
+  event('2026-01-04',{kind:'BUY',legs:[{asset:'stock:ABC',quantity:'1'}]}),
+ ];
+ const series=evolution(entries,[],'2026-01-04',4,'');
+ assert.deepEqual(series.map(day=>day.actions.map(action=>action.label)),[['Transfer'],['Dividend'],['Sell'],['Buy']]);
+ assert(series.every(day=>day.accounts.some(a=>a.account==='manual-invest')&&day.accounts.some(a=>a.account==='main:revolut')));
+ assert.equal(evolution(entries,[],'2026-01-04',4,'manual-invest').flatMap(day=>day.actions).length,2);
+});

@@ -4,7 +4,7 @@ import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCatego
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {reviewGroups} from './review-groups';
-import {priceLookup, type PricePoint} from './price-history';
+import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
@@ -415,8 +415,7 @@ export function statementPrices(events: Event[], rates: FxValue[], marketPoints:
     const rate = currency==='EUR' ? '1' : fx.get(day+'|'+currency);
     if(observation){
       const source=event.execution?'Statement execution':'Statement valuation';
-      const eurPerUnit=rate&&D(rate).gt(0)?D(1).div(rate):
-        event.rawKind.startsWith('ledger-wallet:')?marketFx('cash:'+currency,day):null;
+      const eurPerUnit=rate&&D(rate).gt(0)?D(1).div(rate):marketFx('cash:'+currency,day);
       if(eurPerUnit&&(event.execution||prices.get(id)?.source!=='Statement execution')){
         prices.set(id,{key,day,price:D(observation.price).mul(eurPerUnit).toFixed(),source});
       }
@@ -454,7 +453,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     if(bankTargets.get(row.fingerprint)!==original&&!activeAccounts.has(original))absorbed.add(original);
   }
   // An empty manual wallet created before Ledger Wallet imports should not show as another account.
-  if(catalog.accounts.some(account=>account.endsWith(':ledger-wallet'))){
+  if(activeAccounts.has('main:ledger-wallet')){
     for(const entry of workspace.accounts){
       const {account,displayName}=entry;
       if(!account.startsWith('manual-')||!/^ledger(?: wallet)?$/i.test(displayName??'')||
@@ -468,14 +467,25 @@ export function state(workspace: VaultWorkspace, year: number) {
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
   const today=taxDate(new Date().toISOString());
   const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
-  const observations=[...statementPrices(events,rates,marketPoints),...cashPrices(rates),...marketPoints,...importedPrices(rows,rates)];
-  const referencePrices=[...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
+  const marketFx=priceLookup(marketPoints.filter(point=>point.source==='Frankfurter / ECB market FX'));
+  const priceKeys=new Map(assets.flatMap(asset=>[
+    [instrumentId(asset.key,'manual',null),asset.key], [instrumentId(asset.key,asset.provider,asset.providerId),asset.key]
+  ]));
+  const savedPrices=workspace.prices.flatMap(point=>{
+    const key=priceKeys.get(point.instrument);
+    return key?[{key, day:point.day, price:point.price, source:point.source}]:[];
+  });
+  const manualPrices=assets.flatMap(asset=>asset.manualPrice&&asset.priceDate?
+    [{key:asset.key,day:asset.priceDate,price:asset.manualPrice,source:'Manual'}]:[]);
+  const cachedQuotes=workspace.quotes.map(quote=>({key:quote.assetKey,day:quote.asOf.slice(0,10),price:quote.priceEur,source:quote.provider}));
+  // Later sources override observations for the same instrument and date only.
+  const observations=[...cachedQuotes,...marketPoints,...cashPrices(rates),...statementPrices(events,rates,marketPoints),
+    ...importedPrices(rows,rates,marketFx),...savedPrices,...manualPrices];
+  const referencePrices=[...new Map(observations.filter(point=>point.day<=today&&D(point.price).gt(0)).map(point=>[point.key+'|'+point.day,point])).values()];
   const latestReferences = new Map<string,PricePoint>();
   for (const point of referencePrices) {
     const prior = latestReferences.get(point.key);
-    const isStatement=point.source.startsWith('Statement ');
-    const priorStatement=prior?.source.startsWith('Statement ');
-    if(!prior||priorStatement&&!isStatement||priorStatement===isStatement&&point.day>=prior.day)latestReferences.set(point.key,point);
+    if(!prior||point.day>=prior.day)latestReferences.set(point.key,point);
   }
   const bankBalances=bankSnapshots(workspace);
   const positionMap=new Map(positions(events).map(position=>[position.account+'|'+position.key,position]));
@@ -512,17 +522,16 @@ export function state(workspace: VaultWorkspace, year: number) {
     const setting = assets.find(item => item.key === position.key);
     const quote = workspace.quotes.find(item => item.assetKey === position.key);
     const eurCash = position.key === 'cash:EUR';
-    const configured = setting?.provider==='manual' ? setting.manualPrice : quote?.priceEur;
+    const undatedManual = setting?.provider==='manual'&&!setting.priceDate ? setting.manualPrice : null;
     const reference = latestReferences.get(position.key);
-    const configuredOn=setting?.provider==='manual'?setting.priceDate:quote?.asOf.slice(0,10);
-    const market = reference && !reference.source.startsWith('Statement ');
-    const fallback = !eurCash && reference && (!configured || (setting?.provider!=='manual' && market && !!configuredOn && reference.day>configuredOn)) ? reference : undefined;
-    const chosen = eurCash ? '1' : fallback?.price ?? configured;
+    const datedQuote=setting?.provider!=='manual'&&quote&&quote.asOf.slice(0,10)<=today?quote:undefined;
+    const fallback = !eurCash&&!undatedManual&&reference&&(!datedQuote||reference.day>=datedQuote.asOf.slice(0,10))?reference:undefined;
+    const chosen = eurCash ? '1' : undatedManual ?? fallback?.price ?? datedQuote?.priceEur;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
       value: chosen && !position.warning ? D(position.quantity).mul(chosen).toFixed(2) : null,
       provider: eurCash ? 'EUR' : fallback?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
-      asOf: fallback?.day ?? (setting?.provider === 'manual' ? setting.priceDate : quote?.asOf),
+      asOf: fallback?.day ?? datedQuote?.asOf,
       estimated: fallback?.source.startsWith('Statement ')??false,
       stale: !fallback && !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
     };
@@ -564,6 +573,10 @@ export function state(workspace: VaultWorkspace, year: number) {
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    valuationCurrencies:[...new Set([
+      ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
+      ...events.map(event=>(event.execution??event.statementValuation)?.currency)
+    ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}
   };

@@ -1,27 +1,24 @@
 import {useEffect,useRef,useState} from 'react';
-import {marketToday,resolveMarket,type MarketRequest} from './market-feeds';
+import {isExchangeAsset,marketToday,resolveMarket,type MarketRequest} from './market-feeds';
 import {shiftDay} from './price-history';
-import {includesInvestmentAccount} from './evolution';
+import {investmentAccounts} from './evolution';
 import type {ClientVault} from './vault-client';
 import type {state,VaultWorkspace} from './vault-workspace';
 
 type Plan={key:string;request:MarketRequest};
 export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const start=shiftDay(marketToday(),-365);
- const keys=new Set(data.holdings.filter(h=>!h.warning&&h.key!=='cash:EUR').map(h=>h.key));
- const walletFx=new Set<string>();
+ const keys=new Set(data.holdings.filter(h=>h.key!=='cash:EUR').map(h=>h.key));
+ const valuationFx=new Set(data.valuationCurrencies.map(currency=>'cash:'+currency));
+ for(const key of valuationFx)keys.add(key);
+ const accounts=investmentAccounts(data.events,data.accounts);
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
-   const currency=event.statementValuation?.currency;
-   if(event.rawKind.startsWith('ledger-wallet:')&&currency&&currency!=='EUR'){
-     walletFx.add('cash:'+currency);
-     keys.add('cash:'+currency);
-   }
    for(const leg of event.legs){
-     if((allHistory||event.date.slice(0,10)>=start)&&includesInvestmentAccount(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
+     if((allHistory||event.date.slice(0,10)>=start)&&accounts.has(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
      if(leg.asset.startsWith('cash:'))continue;
      const currency=event.execution?.currency;
-     if(currency&&leg.asset.startsWith('stock:')){
+     if(currency&&isExchangeAsset(leg.asset.split(':')[0])){
        const set=currencies.get(leg.asset)??new Set<string>();
        set.add(currency);currencies.set(leg.asset,set);
      }
@@ -30,9 +27,8 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const plan:Plan[]=[];let unmapped=0;
  for(const key of [...keys].sort()){
    const setting=data.assets.find(a=>a.key===key);
-   if(setting?.manualPrice&&!walletFx.has(key))continue;
    const request=resolveMarket(key,setting?.marketCurrency?[setting.marketCurrency]:[...currencies.get(key)??[]],setting?.marketSymbol);
-   if(request)plan.push({key,request:allHistory||walletFx.has(key)?{...request,history:'all'}:request});
+   if(request)plan.push({key,request:allHistory||valuationFx.has(key)?{...request,history:'all'}:request});
    else unmapped++;
  }
  return {plan,unmapped};
