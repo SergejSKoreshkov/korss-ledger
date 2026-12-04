@@ -138,7 +138,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
   const route=data.transfers[event.id];
   if(!event.date.startsWith(String(year))||transactionAccount&&event.account!==transactionAccount&&route?.from!==transactionAccount&&route?.to!==transactionAccount)return false;
   const accounts=[event.account,route?.from,route?.to].filter((id):id is string=>!!id).flatMap(id=>[id,accountLabels.get(id)??accountName(id)]);
-  return [event.description,event.symbol,event.kind,categories.get(event.id),...accounts].join(' ').toLowerCase().includes(search.trim().toLowerCase());
+  const category=route?'Transfer':categories.get(event.id)??nice(event.kind);
+  return [event.description,event.symbol,event.kind,category,...accounts].join(' ').toLowerCase().includes(search.trim().toLowerCase());
  }).sort((a,b)=>transactionSort==='amount'?Math.abs(Number(b.valueEur??0))-Math.abs(Number(a.valueEur??0)):
   transactionSort==='oldest'?a.date.localeCompare(b.date):b.date.localeCompare(a.date))||[],[data,year,search,transactionAccount,transactionSort,accountLabels,categories]);
  const navTo=(id:string)=>{
