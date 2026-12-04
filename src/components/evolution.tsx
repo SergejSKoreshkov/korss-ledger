@@ -41,7 +41,7 @@ export function Evolution({vault,data,account,edit,range,setRange}:{vault:Client
   });
   return <section className="panel evolution-panel">
     <div className="balance-title"><h2>Portfolio evolution</h2><select aria-label="Evolution period" value={range} onChange={e=>setRange(e.target.value==='all'?'all':Number(e.target.value))}><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option><option value="all">All time</option></select></div>
-    <p>{account?'Selected account':'Revolut brokerage and Crypto.com wallet accounts'} · EUR</p>
+    <p>{account?'Selected account':'Revolut brokerage, Crypto.com and Ledger Wallet accounts'} · EUR</p>
     {error&&<p role="alert">{error}</p>}
     {!result&&!error&&<p>Loading price history…</p>}
     {result&&<><div className="evolution-key"><span>● Value at available dated prices</span><span>● Recorded net contributions</span></div>

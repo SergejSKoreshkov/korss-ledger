@@ -307,6 +307,11 @@ export function previewImport(workspace: VaultWorkspace, filename: string, bytes
     }
   }
   const duplicates = rows.filter(({key,row}) => {
+    if (format==='ledger-wallet') {
+      if (known.has(key)) return true;
+      known.add(key);
+      return false;
+    }
     const reference=bankReference(row);
     const alternatives=reference?references.get(reference):undefined;
     return known.has(key)||!!alternatives&&[...alternatives].some(other=>other!==format&&(other==='bank-swedbank'||format==='bank-swedbank'));

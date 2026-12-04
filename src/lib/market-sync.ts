@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {marketToday,resolveMarket,type MarketRequest} from './market-feeds';
 import {shiftDay} from './price-history';
+import {includesInvestmentAccount} from './evolution';
 import type {ClientVault} from './vault-client';
 import type {state,VaultWorkspace} from './vault-workspace';
 
@@ -11,7 +12,7 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
    for(const leg of event.legs){
-     if((allHistory||event.date.slice(0,10)>=start)&&/:(revolut|cdc)$/.test(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
+     if((allHistory||event.date.slice(0,10)>=start)&&includesInvestmentAccount(event.account)&&leg.asset!=='cash:EUR')keys.add(leg.asset);
      if(leg.asset.startsWith('cash:'))continue;
      const currency=event.execution?.currency;
      if(currency&&leg.asset.startsWith('stock:')){

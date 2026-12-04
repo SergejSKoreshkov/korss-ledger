@@ -15,7 +15,7 @@ type FxSeries=Record<string,Record<string,number>>;
 export const cryptoIds:Record<string,string>={
  BARA:'capybara-nation',CORGIAI:'corgiai',FER:'ferro',FLR:'flare-networks',GRAM:'the-open-network',
  LION:'loaded-lions',LPT:'livepeer',PAXG:'pax-gold',TONIC:'tectonic',TRUMP:'official-trump',
- ALGO:'algorand',ARB:'arbitrum',ATOM:'cosmos',AVAX:'avalanche-2',BNB:'binancecoin',BONK:'bonk',BTC:'bitcoin',CLOUD:'sanctum-2',CRO:'crypto-com-chain',
+ ADA:'cardano',ALGO:'algorand',ARB:'arbitrum',ATOM:'cosmos',AVAX:'avalanche-2',BNB:'binancecoin',BONK:'bonk',BTC:'bitcoin',CLOUD:'sanctum-2',CRO:'crypto-com-chain',
  DOGE:'dogecoin',DOT:'polkadot',ETH:'ethereum',FLOKI:'floki',HNT:'helium',IOT:'helium-iot',JTO:'jito-governance-token',JUP:'jupiter-exchange-solana',
  LINK:'chainlink',LTC:'litecoin',MOG:'mog-coin',NEAR:'near',NOT:'notcoin',PEPE:'pepe',PNUT:'peanut-the-squirrel',POL:'polygon-ecosystem-token',
  POPCAT:'popcat',PYTH:'pyth-network',RAY:'raydium',RENDER:'render-token',RNDR:'render-token',RUNE:'thorchain',SHIB:'shiba-inu',SOL:'solana',

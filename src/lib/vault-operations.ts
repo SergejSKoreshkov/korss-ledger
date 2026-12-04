@@ -265,7 +265,7 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, ran
   });
   const observations = [...current.referencePrices.filter(point=>point.day<=end),...configured];
   const points = [...new Map(observations.map(point=>[point.key+'|'+point.day,point])).values()];
-  const held = new Set(current.holdings.filter(item => account ? item.account === account : /:(revolut|cdc)$/.test(item.account)).map(item => item.key));
+  const held = new Set(current.holdings.filter(item => includesInvestmentAccount(item.account,account)).map(item => item.key));
   return {
     history: evolution(current.events, points, end, days, account, reported),
     growth: [...held].sort().map(key => {

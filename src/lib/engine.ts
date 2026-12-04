@@ -75,6 +75,8 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
    if(e.basisEur!==undefined){cost=D(e.basisEur);warnings=warnings.filter(w=>!w.includes('acquisition')&&!w.includes('Insufficient'));}
    const proceeds=exchange(e.gross,e.currency,day,rates);warnings.push(...proceeds.warnings);
    lines.push({eventId:e.id,date:day,symbol:e.symbol,type:e.assetClass==='crypto'?'crypto':'stock',proceeds:proceeds.value.toFixed(),cost:cost.toFixed(),gain:proceeds.value.minus(cost).toFixed(),warnings:[...new Set(warnings)],country:e.country||'LV'});
+  } else if(e.kind==='FEE'&&e.rawKind.startsWith('ledger-wallet:')) {
+   consume(e,key,D(e.quantity));
   } else if(e.kind==='TRANSFER_OUT') {
    // External holdings are excluded until their wallet history is imported and linked.
    const used=consume(e,key,D(e.quantity));issues.push({eventId:e.id,date:day,message:[...e.warnings,...used.warnings].join(' ')});

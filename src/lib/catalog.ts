@@ -2,7 +2,7 @@ import type { Event } from './types';
 import {assetKey} from './money';
 
 const platforms: Record<string,string> = {
-  revolut: 'Revolut brokerage', cdc: 'Crypto.com wallet', 'cdc-card': 'Crypto.com card'
+  revolut: 'Revolut brokerage', cdc: 'Crypto.com wallet', 'cdc-card': 'Crypto.com card', 'ledger-wallet': 'Ledger Wallet'
 };
 export function accountName(key:string) {
   const pos=key.lastIndexOf(':');

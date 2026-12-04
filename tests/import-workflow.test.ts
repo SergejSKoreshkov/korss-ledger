@@ -23,6 +23,34 @@ function fixture() {
   return {workspace,api,add};
 }
 
+test('imports Ledger Wallet history, counts fees once and deduplicates refreshed exports',()=>{
+  const {workspace,add}=fixture();
+  const header='Operation Date,Status,Currency Ticker,Operation Type,Operation Amount,Operation Fees,Operation Hash,Account Name,Account xpub,Countervalue Ticker,Countervalue at Operation Date,Countervalue at CSV Export\n';
+  const rows=[
+    '2026-01-02T12:00:00Z,Confirmed,SOL,IN,10,0.01,synthetic-in,Main wallet,synthetic-key,EUR,100,120',
+    '2026-01-03T12:00:00Z,Confirmed,SOL,OUT,1.01,0.01,synthetic-out,Main wallet,synthetic-key,EUR,12.12,12',
+    '2026-01-04T12:00:00Z,Confirmed,SOL,STAKE,5,0.01,synthetic-stake,Main wallet,synthetic-key,EUR,50,53',
+    '2026-01-05T12:00:00Z,Confirmed,GRAM,IN,2,0,synthetic-ton,TON account,synthetic-ton-key,EUR,6,9',
+    '2026-01-06T12:00:00Z,Pending,SOL,IN,900,0,synthetic-pending,Main wallet,synthetic-key,EUR,0,0'
+  ];
+  const first=add('operations.csv',header+rows.join('\n'));
+  assert.equal(first.preview.format,'ledger-wallet');
+  assert.equal(first.preview.added,4);
+  assert.match(String(first.preview.warnings),/1 unconfirmed/);
+  assert.doesNotMatch(JSON.stringify(first.preview),/synthetic-key/);
+  const fresh=add('new-export.csv',header+rows.slice(0,4).reverse().map(row=>row.replace('Main wallet','Renamed wallet').replace(/,\d+$/,',250')).join('\n'));
+  assert.equal(fresh.preview.duplicates,4);
+  const data=state(workspace,2026);
+  assert.equal(data.statistics.rawRows,4);
+  assert.equal(data.holdings.find(h=>h.key==='crypto:SOL')?.quantity,'8.98');
+  assert.equal(data.holdings.find(h=>h.key==='crypto:TON')?.quantity,'2');
+  assert.equal(data.events.find(e=>e.rawKind==='ledger-wallet:IN'&&e.symbol==='SOL')?.statementValuation?.price,'10');
+  assert.equal(data.expenses.rows.length,0);
+  const history=portfolioHistory(workspace,'','all','2026-01-05').history;
+  assert.equal(history[0]?.day,'2026-01-02');
+  assert.equal(history.at(-1)?.accounts[0]?.account,'main:ledger-wallet');
+});
+
 test('reconciles bank history, classifies spending with editable rules and links a VID account',async()=>{
   const {workspace,api,add}=fixture();
   const header='Date;Description;Amount;Currency;Account;Reference;Kind\n';

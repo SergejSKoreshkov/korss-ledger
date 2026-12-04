@@ -3,8 +3,8 @@ import {lastKnownPrice,priceLookup,shiftDay,type PricePoint} from './price-histo
 import type {Event} from './types';
 
 export type ReportedAccountValue={account:string;day:string;amountEur:string};
-export function includesInvestmentAccount(account:string,selected:string){
-  return selected ? account===selected : /:(revolut|cdc)$/.test(account);
+export function includesInvestmentAccount(account:string,selected=''){
+  return selected ? account===selected : /:(revolut|cdc|ledger-wallet)$/.test(account);
 }
 
 export function evolution(events:Event[],prices:PricePoint[],end:string,days:number,account:string,reported:ReportedAccountValue[]=[]){

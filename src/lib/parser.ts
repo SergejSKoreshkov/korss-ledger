@@ -4,6 +4,7 @@ import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import {marketCsv} from './market-import';
 import {bankCsv, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
+import {ledgerWalletCsv} from './ledger-wallet';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
 export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main'): ParsedFile {
@@ -18,6 +19,8 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
  const delimiter = text.split(/\r?\n/, 1)[0].includes(';') ? ';' : ',';
  const csv: string[][] = parse(text, {delimiter, bom: true, skip_empty_lines: true, relax_column_count: true});
  if (!csv.length) throw new Error('Empty CSV.');
+ const wallet = ledgerWalletCsv(csv, scope, hash);
+ if (wallet) return wallet;
  let format: Format;
  if (csv[0][0] === 'Income from Sells') format = 'revolut-pnl';
  else if (csv[0].includes('Ticker') && csv[0].includes('FX Rate')) format = 'revolut-account';
