@@ -4,14 +4,16 @@ import {NextRequest} from 'next/server';
 import {remote} from '../src/lib/mcp-remote';
 
 const endpoint='https://korss-ledger.vercel.app/mcp';
-function rpc(method:string,params:unknown={}){
- return remote(new NextRequest(endpoint,{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),'rpc');
+function rpc(method:string,params:unknown={},bearer?:string){
+ return remote(new NextRequest(endpoint,{method:'POST',headers:bearer?{Authorization:'Bearer '+bearer}:{},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),'rpc');
 }
 test('public discovery and authenticated execution have distinct boundaries',async()=>{
  const metadata=await (await remote(new NextRequest(endpoint),'resource')).json();
  assert.equal(metadata.resource,endpoint);
  const list=await (await rpc('tools/list')).json();
  assert.ok(list.result.tools.length>4);
+ const withBearer=await (await rpc('tools/list',{},'a'.repeat(43))).json();
+ assert.deepEqual(withBearer.result.tools,list.result.tools);
  for(const tool of list.result.tools)assert.deepEqual(tool.securitySchemes,[{type:'oauth2',scopes:[tool.name]}]);
  const denied=await rpc('tools/call',{name:'portfolio_summary',arguments:{}});
  assert.equal(denied.status,401);

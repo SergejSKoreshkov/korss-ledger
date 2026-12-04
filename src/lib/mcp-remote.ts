@@ -120,12 +120,15 @@ export async function remote(req:NextRequest,op:string){
  if(m.method==='initialize')return reply({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'korss-ledger',version:'1.0.0'}});
  if(m.id===undefined)return new Response(null,{status:202});
  if(m.method==='ping')return reply({});
+ // The catalog contains schemas only. A connection used for discovery may hold
+ // an older grant, so filter execution by scope independently of discovery.
+ if(m.method==='tools/list')return reply({tools:listTools({...emptyWorkspace(),mcpPermissions:names}).map(t=>({...t,
+   securitySchemes:[{type:'oauth2',scopes:[t.name]}],_meta:{securitySchemes:[{type:'oauth2',scopes:[t.name]}]}
+ }))});
+ if(m.method!=='tools/call')return json({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unknown method'}});
  const bearer=req.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/i)?.[1];
  const grant=bearer?await db.mcpGrant.findUnique({where:{tokenHash:hash(bearer)},include:{link:true}}):null;
- // Discovery exposes static schemas only, so ChatGPT can scan before user authorization.
  const permitted=grant&&grant.expires>new Date()?grant.scopes.filter(s=>grant.link.scopes.includes(s)):undefined;
- if(m.method==='tools/list')return reply({tools:listTools({...emptyWorkspace(),mcpPermissions:permitted??names}).map(t=>({...t,securitySchemes:[{type:'oauth2',scopes:[t.name]}],_meta:{securitySchemes:[{type:'oauth2',scopes:[t.name]}]}}))});
- if(m.method!=='tools/call')return json({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unknown method'}});
  if(!grant||!permitted)return json({error:'invalid_token'},401,{'WWW-Authenticate':'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'});
  const name=m.params?.name;
  if(!permitted.includes(name))return json({error:'insufficient_scope'},403,{'WWW-Authenticate':'Bearer error="insufficient_scope", resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'+(names.includes(name)?', scope="'+name+'"':'')});

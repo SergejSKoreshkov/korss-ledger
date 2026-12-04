@@ -1,6 +1,6 @@
 import EmbeddedPostgres from 'embedded-postgres';
 import {spawnSync} from 'node:child_process';
-import {randomBytes, randomUUID} from 'node:crypto';
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {rmSync} from 'node:fs';
 import {NextRequest} from 'next/server';
@@ -62,6 +62,26 @@ async function main() {
     assert.equal((await request('vault', 'GET')).status, 401);
     assert.deepEqual(await (await request('vault', 'GET', first)).json(), {revision: 0, size: 0});
     assert.equal((await request('state', 'GET', first)).status, 404);
+    // An existing narrowly scoped OAuth grant must discover newly released tools.
+    const {remote} = await import('../src/lib/mcp-remote');
+    const bearer = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(bearer).digest('base64url');
+    const expires = new Date(Date.now() + 60_000);
+    const link = await db.mcpLink.create({data:{id:randomUUID(),owner:key.publicKey,
+      encryptionKey:'integration-only',scopes:['review_summary'],expires,heartbeat:new Date()}});
+    await db.mcpGrant.create({data:{id:randomUUID(),linkId:link.id,challenge:'integration-only',
+      scopes:['review_summary'],tokenHash,expires}});
+    const rpc = (method:string,params:unknown={}) => remote(new NextRequest('https://korss-ledger.vercel.app/mcp',{
+      method:'POST',headers:{Authorization:'Bearer '+bearer},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+    }),'rpc');
+    const catalog = await (await rpc('tools/list')).json();
+    assert.ok(catalog.result.tools.some((tool:{name:string})=>tool.name==='list_accounts'));
+    const denied = await rpc('tools/call',{name:'list_accounts'});
+    assert.equal(denied.status,403);
+    assert.match(denied.headers.get('WWW-Authenticate')??'',/insufficient_scope/);
+    await db.mcpLink.delete({where:{id:link.id}});
+
 
     const workspace = emptyWorkspace();
     const header = 'Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
