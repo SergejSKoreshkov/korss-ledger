@@ -87,3 +87,8 @@
 .chart-controls label { flex: 1 1 12rem; }
 .chart-controls input[type=range] { padding: 0; accent-color: #7959a2; }
 .chart-readout { margin: .5rem 0; font-size: .88rem; }
+
+.mcp-approval { display: block; position: sticky; top: 0; z-index: 1; background: var(--surface); border: 1px solid var(--border); }
+.mcp-approval h3 { margin: 0; }
+.mcp-approval p { overflow-wrap: anywhere; }
+.mcp-approval-actions { display: flex; flex-wrap: wrap; gap: .75rem; }

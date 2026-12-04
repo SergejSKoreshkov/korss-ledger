@@ -17,7 +17,7 @@ function browser(method, params) {
       if (index >= 0) queue.splice(index,1);
       reject(Error('Open Settings and connect the unlocked vault. Request timed out.'));
     },45000);
-    pending.set(id,{method,params,finish(value){clearTimeout(timer);pending.delete(id);resolve(value);}});
+    pending.set(id,{method,params,expires:Date.now()+45000,finish(value){clearTimeout(timer);pending.delete(id);resolve(value);}});
     queue.push(id);
   });
 }
@@ -38,7 +38,7 @@ const server = http.createServer(async (req,res)=>{
       const proof=await decryptMessage(key,'poll:'+msg.nonce,msg.proof);
       if(proof!==msg.nonce)throw Error();
       const id=queue.shift(), job=pending.get(id);
-      res.end(JSON.stringify(await encryptMessage(key,'job:'+msg.nonce,job?{id,method:job.method,params:job.params}:null)));
+      res.end(JSON.stringify(await encryptMessage(key,'job:'+msg.nonce,job?{id,method:job.method,params:job.params,expires:job.expires}:null)));
     }else if(req.url==='/result' && pending.has(msg.id)){
       const value=await decryptMessage(key,'result:'+msg.id,msg.result);
       pending.get(msg.id)?.finish(value);

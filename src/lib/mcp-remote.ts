@@ -3,7 +3,7 @@ import {NextRequest} from 'next/server';
 import {z} from 'zod';
 import {db} from './db';
 import {accountFor} from './auth';
-import {definitions,listTools} from './mcp-tools';
+import {definitions,listTools,writesTool} from './mcp-tools';
 import {emptyWorkspace} from './vault-workspace';
 import {channelKey,encryptMessage,decryptMessage} from './mcp-channel.mjs';
 
@@ -92,6 +92,7 @@ async function bridge(req:NextRequest){
  if(p.action==='stop'){await db.mcpLink.deleteMany({where:{id,owner}});return json({});}
  const alive=await db.mcpLink.updateMany({where:{owner,id,expires:{gt:new Date()}},data:{heartbeat:new Date()}});
  if(!alive.count)return forbidden();
+ if(p.action==='heartbeat')return json({});
  if(p.action==='result'){
    const result=z.string().max(120000).parse(p.result);
    await db.mcpJob.updateMany({where:{id:z.uuid().parse(p.job),linkId:id,claimed:true,result:null,expires:{gt:new Date()}},data:{result}});
@@ -139,7 +140,7 @@ export async function remote(req:NextRequest,op:string){
  const id=crypto.randomUUID(),raw=randomBytes(32),key=await channelKey(raw.toString('hex'));
  const pub=await crypto.subtle.importKey('spki',Buffer.from(grant.link.encryptionKey,'base64'),{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
  const wrapped=Buffer.from(await crypto.subtle.encrypt('RSA-OAEP',pub,raw)).toString('base64');
- const expires=after(24000);
+ const expires=after(writesTool(name)?50000:24000);
  const packet=await encryptMessage(key,'job:'+id,{name,args,expires:+expires});
  const queued=await db.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "McpLink" WHERE id = ${grant.linkId} FOR UPDATE`;

@@ -1,7 +1,8 @@
 'use client';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {channelKey,decryptMessage,encryptMessage} from '../lib/mcp-channel.mjs';
-import {definitions,listTools,runTool,writesTool} from '../lib/mcp-tools';
+import {definitions,listTools} from '../lib/mcp-tools';
+import {executeMcpTool,type RequestMcpApproval} from '../lib/mcp-client-execution';
 import type {ClientVault} from '../lib/vault-client';
 import ChatGptMcp from './chatgpt-mcp';
 
@@ -22,6 +23,20 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
     if(locked&&!modal?.open)modal?.showModal();
     if(!locked&&modal?.open){modal.close();onDisconnect();}
   },[locked,onDisconnect]);
+  const [approval,setApproval]=useState<{message:string;finish:(approved:boolean)=>void}|null>(null);
+  const requestApproval=useCallback<RequestMcpApproval>((message,signal,expires)=>new Promise(resolve=>{
+    if(signal.aborted||Date.now()>=expires){resolve(false);return;}
+    const cancel=()=>finish(false);
+    const timer=setTimeout(cancel,Math.max(0,expires-Date.now()));
+    function finish(approved:boolean){
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+      setApproval(current=>current?.finish===finish?null:current);
+      resolve(approved&&!signal.aborted&&Date.now()<expires);
+    }
+    signal.addEventListener('abort',cancel,{once:true});
+    setApproval({message,finish});
+  }),[]);
   const [status,setStatus]=useState('');
   useEffect(()=>{
     vault.read(w=>w.mcpPermissions??[]).then(setGrants).catch(()=>setStatus('Could not load permissions')).finally(()=>setBusy(false));
@@ -72,11 +87,7 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
           else if(job.method==='tools/call'){
             const name=job.params?.name;
             try{
-              const operate=(w:Parameters<typeof runTool>[0])=>{
-                controller.signal.throwIfAborted();
-                return runTool(w,name,job.params?.arguments??{},s=>window.confirm(s));
-              };
-              const result=writesTool(name)?await vault.update(operate):await vault.read(operate);
+              const result=await executeMcpTool(vault,name,job.params?.arguments??{},controller.signal,job.expires??Date.now()+40000,requestApproval);
               answer={result:{content:[{type:'text',text:JSON.stringify(result)}]}};
               setStatus('Last used tool: '+name);
             }catch{answer={result:{isError:true,content:[{type:'text',text:'Tool denied, invalid arguments, or operation unavailable.'}]}};}
@@ -87,7 +98,7 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
     }
     poll().catch(()=>{if(!controller.signal.aborted){setStatus('Disconnected. Check the local server, pairing key, and browser local-network permission.');setConnected(false);setLocalActive(false);setSecret('');}});
     return ()=>controller.abort();
-  },[vault,connected,secret]);
+  },[vault,connected,secret,requestApproval]);
   const enabledCount=definitions.filter(tool=>grants.includes(tool.name)).length;
   const permissions=<>
     <div className="panel-title"><span>{enabledCount} of {definitions.length} permissions enabled</span>
@@ -105,7 +116,7 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
   return <section className="panel"><h2>AI assistant access (MCP)</h2>
     <p>Choose what a connected assistant may access. Merchant descriptions can contain private information. Your assistant receives the results of permitted tools. Ledger asks you to approve writes.</p>
     {!locked&&permissions}
-    <ChatGptMcp vault={vault} scopes={grants} enabled={chatGpt} onEnd={stopChatGpt} onActive={setRemoteActive}/>
+    <ChatGptMcp vault={vault} scopes={grants} enabled={chatGpt} onEnd={stopChatGpt} onActive={setRemoteActive} requestApproval={requestApproval}/>
     <button disabled={locked||busy||!grants.length} onClick={()=>setChatGpt(true)}>Enable ChatGPT connection</button>
     <h3>Local desktop assistant</h3><p><a href="https://github.com/SergejSKoreshkov/korss-ledger/blob/main/docs/mcp.md" target="_blank" rel="noreferrer">Set up the local MCP server</a> in your assistant and enter its pairing key below.</p>
     <label>Assistant pairing key<input type="password" autoComplete="off" value={secret} disabled={locked} onChange={e=>setSecret(e.target.value.trim())}/></label>
@@ -117,6 +128,14 @@ export default function McpSettings({vault,onDisconnect}:{vault:ClientVault;onDi
         <p role="status"><strong>{active?'Active':chatGpt&&remoteActive==='awaiting'?'Awaiting ChatGPT authorization':'Connecting…'}</strong> · {chatGpt?'ChatGPT':'Local desktop assistant'}</p>
         <p>Keep this tab open. You can change tool access or disconnect to return to Ledger.</p>
         {chatGpt&&<><p>Use this endpoint in ChatGPT and approve the connection if prompted.</p><code>{typeof window==='undefined'?'':window.location.origin}/mcp</code><p>Changing access requires authorizing again in ChatGPT.</p></>}
+        {approval&&<section className="notice mcp-approval" aria-labelledby="mcp-approval-title">
+          <h3 id="mcp-approval-title" role="status">Approve MCP change</h3>
+          <p>{approval.message}</p>
+          <div className="mcp-approval-actions">
+            <button type="button" onClick={()=>approval.finish(false)}>Decline</button>
+            <button type="button" className="primary" onClick={()=>approval.finish(true)}>Approve</button>
+          </div>
+        </section>}
         <fieldset><legend>Tool access</legend>{permissions}</fieldset>
         {status&&<p role="status">{status}</p>}
         <button type="button" onClick={disconnect}>{chatGpt?'Disconnect ChatGPT':'Disconnect assistant'}</button>
