@@ -13,6 +13,54 @@ const eur = new Intl.NumberFormat('en-IE', {style:'currency', currency:'EUR'});
 const dateLabel = new Intl.DateTimeFormat('en-IE', {dateStyle:'medium', timeZone:'UTC'});
 const displayAccount = (data:Data, id:string) => data.accounts.find(a=>a.account===id)?.displayName || accountName(id);
 
+function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(value:string)=>void}){
+  const [period,setPeriod]=useState<'month'|'year'>('month');
+  const [point,setPoint]=useState(-1);
+  const year=today.slice(0,4),month=today.slice(0,7);
+  const size=period==='year'?12:new Date(Number(year),Number(month.slice(5)),0).getDate();
+  const labels=new Intl.DateTimeFormat('en-IE',{month:'short',timeZone:'UTC'});
+  const dates=Array.from({length:size},(_,i)=>period==='year'?year+'-'+String(i+1).padStart(2,'0'):month+'-'+String(i+1).padStart(2,'0'));
+  const byDate=new Map(dates.map(date=>[date,{income:0,spent:0}]));
+  for(const [kind,rows] of [['income',data.income.rows],['spent',data.expenses.rows]] as const){
+    for(const row of rows){
+      const bucket=byDate.get(period==='year'?row.date.slice(0,7):row.date);
+      if(bucket&&!row.missingFx)bucket[kind]+=Number(row.amount);
+    }
+  }
+  const slots=[...byDate];
+  const amounts=slots.flatMap(([,value])=>[value.income,value.spent]);
+  const top=Math.max(1,...amounts),bottom=Math.min(0,...amounts);
+  const amplitude=top-bottom;
+  const bar=(value:number)=>({height:Math.abs(value)/amplitude*100+'%',bottom:(Math.min(0,value)-bottom)/amplitude*100+'%'});
+
+  const totals=slots.reduce((total,[,value])=>({income:total.income+value.income,spent:total.spent+value.spent}),{income:0,spent:0});
+  const label=(index:number)=>period==='year'?labels.format(new Date(dates[index]+'-01T00:00:00Z')):String(index+1);
+  const display=slots[point]?.[1]??totals;
+  return <section className="panel overview-cashflow">
+    <div className="panel-title"><h2>Income and spending</h2><div className="chart-periods" role="group" aria-label="Income and spending period">
+      {(['month','year'] as const).map(value=><button key={value} aria-pressed={period===value} onClick={()=>{setPeriod(value);setPoint(-1);}}>{value==='month'?'This month':'This year'}</button>)}
+    </div></div>
+    <div className="cashflow-totals">
+      <span>{point<0?'Period total':period==='year'?label(point):dateLabel.format(new Date(dates[point]))}</span>
+      <span><i className="cash-in"/>Income <strong>{eur.format(display.income)}</strong></span>
+      <span><i className="cash-out"/>Spending <strong>{eur.format(display.spent)}</strong></span>
+    </div>
+    <div className="cashflow-bars" style={{gridTemplateColumns:'repeat('+size+',minmax(0,1fr))'}} aria-hidden="true">
+     {slots.map(([date,value],index)=><button type="button" key={date} tabIndex={-1} className={index===point?'active':''} onClick={()=>setPoint(index===point?-1:index)}
+      title={label(index)+' · Income '+eur.format(value.income)+' · Spending '+eur.format(value.spent)}>
+       <span className="cashflow-bar-pair"><i className="cash-in" style={bar(value.income)}/><i className="cash-out" style={bar(value.spent)}/></span>
+       <small>{period==='year'||index%5===0||index===size-1?label(index):''}</small>
+     </button>)}
+    </div>
+    <div className="cashflow-footer section-controls">
+      <label>{period==='year'?'Inspect month':'Inspect day'}<select value={point} onChange={event=>setPoint(Number(event.target.value))}>
+        <option value={-1}>Period total</option>{dates.map((date,index)=><option key={date} value={index}>{period==='year'?label(index):dateLabel.format(new Date(date))}</option>)}
+      </select></label>
+      <button onClick={()=>navigate('expenses')}>View spending</button>
+    </div>
+  </section>;
+}
+
 export function OverviewHome({data, today, navigate}:{data:Data; today:string; navigate:(view:string)=>void}) {
   const investment = investmentAccounts(data.events,data.accounts);
   const portfolio = data.accountValues.filter(account=>investment.has(account.account));
@@ -31,10 +79,12 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
   }
   return <>
     <div className="home-metrics">
+      <section><h2>Total account value</h2><strong>{total(data.accountValues)}</strong><small>{data.accountValues.filter(account=>account.amountEur!==null).length} of {data.accountValues.length} accounts valued</small></section>
       <section><h2>Cash balances</h2><strong>{total(cash)}</strong><button onClick={()=>navigate('accounts')}>View accounts</button></section>
       <section><h2>Portfolio value</h2><strong>{total(portfolio)}</strong><button onClick={()=>navigate('assets')}>View portfolio</button></section>
       <section><h2>This month’s net cash flow</h2><strong>{data.year===Number(today.slice(0,4))?eur.format(net):'—'}</strong><button onClick={()=>navigate('expenses')}>View spending</button></section>
     </div>
+    <CashFlowChart data={data} today={today} navigate={navigate}/>
     <section className="panel attention-panel">
       <h2>Needs attention</h2>
       <div className="attention-actions">

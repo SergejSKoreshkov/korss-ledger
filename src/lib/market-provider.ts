@@ -68,3 +68,35 @@ export async function fetchMarket(input:MarketRequest){
  if(!points.length)throw Error('No convertible closing prices');
  return points;
 }
+
+export async function fetchMarketIdentities(inputs:MarketRequest[]):Promise<(import('./market-identity').MarketIdentity|null)[]> {
+ const crypto=inputs.filter(input=>input.provider==='coingecko').map(input=>input.symbol);
+ const headers:Record<string,string>={};
+ const pro=process.env.COINGECKO_PRO_API_KEY, demo=process.env.COINGECKO_DEMO_API_KEY;
+ if(pro)headers['x-cg-pro-api-key']=pro;
+ else if(demo)headers['x-cg-demo-api-key']=demo;
+ const base=pro?'https://pro-api.coingecko.com':'https://api.coingecko.com';
+ const coins:Promise<unknown>=crypto.length?publicData(base+'/api/v3/coins/markets?vs_currency=eur&ids='+encodeURIComponent([...new Set(crypto)].join(',')),headers).catch(()=>[]):Promise.resolve([]);
+ return Promise.all(inputs.map(async input=>{
+  if(input.provider==='coingecko'){
+   const data=await coins;
+   const coin=Array.isArray(data)?data.find(row=>row?.id===input.symbol):null;
+   if(typeof coin?.name!=='string')return null;
+   const image=typeof coin.image==='string'&&/^https:\/\/(?:assets|coin-images)\.coingecko\.com\//.test(coin.image)?coin.image:undefined;
+   return {name:coin.name,image};
+  }
+  if(input.provider!=='yahoo')return null;
+  try{
+   const ticker=input.symbol.toUpperCase();
+   const query='/v8/finance/chart/'+encodeURIComponent(ticker)+'?interval=1d&range=5d';
+   const response=await publicData('https://query1.finance.yahoo.com'+query).catch(()=>publicData('https://query2.finance.yahoo.com'+query));
+   const meta=response.chart?.result?.[0]?.meta;
+   if(meta?.symbol?.toUpperCase()!==ticker)return null;
+   const name=meta.longName||meta.shortName;
+   if(typeof name!=='string'||!name.trim())return null;
+   const image=meta.instrumentType==='EQUITY'&&meta.currency==='USD'&&/^[A-Z][A-Z0-9-]{0,14}$/.test(ticker)
+    ?'https://images.financialmodelingprep.com/symbol/'+ticker+'.png':undefined;
+   return {name,image};
+  }catch{return null;}
+ }));
+}

@@ -5,13 +5,15 @@ import {exposure,involves,type Grouping} from '@/lib/exposure';
 import {D,taxDate} from '@/lib/money';
 import type {state} from '@/lib/vault-workspace';
 import {euro} from './balance';
+import {AssetLabel} from './asset-label';
+import type {AssetLookup} from '@/lib/market-identity';
 
 type Data=Awaited<ReturnType<typeof state>>;
 type Props={
-  data:Data; account:string; setAccount:(account:string)=>void;
+  data:Data; lookup:AssetLookup; account:string; setAccount:(account:string)=>void;
   edit:(key:string)=>void; openEvent:(id:string)=>void;
 };
-export function Portfolio({data,account,setAccount,edit,openEvent}:Props){
+export function Portfolio({data,lookup,account,setAccount,edit,openEvent}:Props){
   const [grouping,setGrouping]=useState<Grouping>('instrument');
   const [chosen,setChosen]=useState('');
   const [limit,setLimit]=useState(12);
@@ -23,7 +25,7 @@ export function Portfolio({data,account,setAccount,edit,openEvent}:Props){
   const largest=instruments[0];
   const missing=positions.filter(p=>p.value===null);
   const negatives=positions.filter(p=>D(p.quantity).lt(0));
-  const name=(key:string)=>data.assets.find(a=>a.key===key)?.name||key;
+  const name=(key:string)=>lookup(key).name;
   const accountLabel=(key:string)=>data.accounts.find(a=>a.account===key)?.displayName||accountName(key);
   const history=chosen?events.filter(e=>involves(e,chosen)&&(allYears||taxDate(e.date).startsWith(String(data.year)))).slice().reverse():[];
   const dividends=history.filter(e=>e.kind==='DIVIDEND'&&e.assetClass+':'+e.symbol===chosen);
@@ -38,11 +40,11 @@ export function Portfolio({data,account,setAccount,edit,openEvent}:Props){
     <div><small>Price coverage</small><strong>{positions.length-missing.length} / {positions.length}</strong><small>Positions with valuations</small></div></div>
     <div className="balance-title"><h3>Current allocation</h3><select aria-label="Group allocation" value={grouping} onChange={e=>setGrouping(e.target.value as Grouping)}><option value="instrument">By instrument</option><option value="account">By account</option><option value="class">By asset class</option></select></div>
     {ranking.length===0&&<p>Add a price to see allocation weights.</p>}
-    {ranking.slice(0,10).map(row=><div className="weight-row" key={row.key}><span>{grouping==='instrument'?<button onClick={()=>inspect(row.key)}>{name(row.key)}</button>:grouping==='account'?accountLabel(row.key):row.key}</span><progress max="100" value={row.percent} aria-label={row.key+' allocation'}/><strong>{row.percent.toFixed(1)}%</strong><small>{euro(Number(row.value))}</small></div>)}
+    {ranking.slice(0,10).map(row=><div className="weight-row" key={row.key}><span>{grouping==='instrument'?<button onClick={()=>inspect(row.key)}><AssetLabel assetKey={row.key} lookup={lookup}/></button>:grouping==='account'?accountLabel(row.key):row.key}</span><progress max="100" value={row.percent} aria-label={(grouping==='instrument'?name(row.key):grouping==='account'?accountLabel(row.key):row.key)+' allocation'}/><strong>{row.percent.toFixed(1)}%</strong><small>{euro(Number(row.value))}</small></div>)}
     {ranking.length>10&&<small>Showing the ten largest groups.</small>}
     {!!(missing.length+negatives.length)&&<details><summary>Valuation checks · {missing.length} unpriced, {negatives.length} negative balances</summary>
-    {missing.map(p=><button key={p.account+p.key} onClick={()=>edit(p.key)}>Set price · {p.key} · {accountLabel(p.account)}</button>)}
-    {negatives.map(p=><button key={p.account+p.key} onClick={()=>{setAccount(p.account);inspect(p.key);}}>Inspect negative balance · {p.key} · {accountLabel(p.account)}</button>)}</details>}
+    {missing.map(p=><button key={p.account+p.key} onClick={()=>edit(p.key)}>Set price · {name(p.key)} · {accountLabel(p.account)}</button>)}
+    {negatives.map(p=><button key={p.account+p.key} onClick={()=>{setAccount(p.account);inspect(p.key);}}>Inspect negative balance · {name(p.key)} · {accountLabel(p.account)}</button>)}</details>}
     <div className="balance-title"><h3>Holding activity</h3><select aria-label="Inspect instrument" value={chosen} onChange={e=>inspect(e.target.value)}><option value="">Choose an instrument</option>{inspectionKeys.map(a=><option key={a.key} value={a.key}>{name(a.key)}</option>)}</select></div>
     {chosen&&<><div className="balance-title"><button onClick={()=>edit(chosen)}>Manage price</button><select aria-label="Activity period" value={allYears?'all':'year'} onChange={e=>{setAllYears(e.target.value==='all');setLimit(12);}}><option value="year">{data.year}</option><option value="all">All years</option></select></div>
     {!!dividends.length&&<p>Gross dividends · {[...byCurrency].map(([currency,amount])=>amount.toFixed(2)+' '+currency).join(' / ')} · {dividends.length} credits</p>}

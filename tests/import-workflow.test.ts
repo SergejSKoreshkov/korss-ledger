@@ -533,3 +533,28 @@ test('a later EUR closing statement supersedes a manual balance on the same acco
  assert.equal(after.amountEur,'25.00');
  assert.equal(after.usesManualBalance,false);
 });
+
+test('shows both sides of manual and confirmed statement transfers without guessing ambiguous accounts',async()=>{
+  const {workspace,api,add}=fixture();
+  const header='Date,Account,Description,Amount,Currency,Kind,Reference\n';
+  add('bank.csv',header+[
+    '2026-03-01,Checking,Own transfer,-25,EUR,transfer,shared-1',
+    '2026-03-01,Savings,Own transfer,25,EUR,transfer,shared-1',
+    '2026-03-03,Checking,Own transfer,-30,EUR,transfer,shared-2',
+    '2026-03-03,Savings,Own transfer,30,EUR,transfer,shared-2',
+    '2026-03-03,Reserve,Own transfer,30,EUR,transfer,shared-2'
+  ].join('\n'));
+  await api('daily',{kind:'INTERNAL',account:'Cash',destination:'Holiday',date:'2026-03-02',amount:'10',description:'Manual transfer'});
+  const data=state(workspace,2026);
+  const [debit,credit]=data.events.filter(event=>taxDate(event.date)==='2026-03-01').sort((a,b)=>Number(a.legs[0].quantity)-Number(b.legs[0].quantity));
+  assert.deepEqual(data.transfers[debit.id],{from:debit.account,to:credit.account});
+  assert.deepEqual(data.transfers[credit.id],data.transfers[debit.id]);
+  assert.ok(data.accountValues.find(account=>account.account===debit.account)?.tracked);
+  assert.equal(data.accountValues.find(account=>account.account==='Cash')?.tracked,false);
+  for(const event of data.events.filter(item=>item.description==='Manual transfer')){
+    assert.deepEqual(data.transfers[event.id],{from:'Cash',to:'Holiday'});
+  }
+  const ambiguous=data.events.find(event=>taxDate(event.date)==='2026-03-03'&&Number(event.legs[0].quantity)<0)!;
+  assert.deepEqual(data.transfers[ambiguous.id],{from:ambiguous.account,to:null});
+  assert.equal(data.expenses.rows.length,0);
+});

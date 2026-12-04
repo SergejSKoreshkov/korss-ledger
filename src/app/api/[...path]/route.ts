@@ -1,7 +1,7 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
 import {marketRequest} from '@/lib/market-feeds';
-import {fetchMarket} from '@/lib/market-provider';
+import {fetchMarket,fetchMarketIdentities} from '@/lib/market-provider';
 import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
 import {vaultPartCount, vaultPartSize, vaultSizeLimit} from '@/lib/vault-transfer';
@@ -65,6 +65,14 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const response = json({ok: true});
       response.cookies.delete(SESSION_COOKIE);
       return response;
+    }
+    if(path==='market/identities'&&request.method==='POST'){
+      const owner=await accountFor(request);
+      if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      const bytes=await readCiphertext(request,8192);
+      if(!bytes)return json({error:'Invalid instrument request.'},400);
+      const inputs=z.array(marketRequest).min(1).max(12).parse(JSON.parse(new TextDecoder().decode(bytes)));
+      return json(await fetchMarketIdentities(inputs));
     }
     if(path==='market/prices'&&request.method==='POST'){
       const owner=await accountFor(request);

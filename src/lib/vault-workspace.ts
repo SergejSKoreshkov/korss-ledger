@@ -1,4 +1,5 @@
 import {discover} from './catalog';
+import {transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
 import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {D, taxDate} from './money';
@@ -484,6 +485,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   reconcileTransfers(events,transferSourceRows(workspace),ownedAccounts,reviewMap);
   const fundingSources=reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
+  const transfers=transactionTransferRoutes(events);
   for (const event of events) {
     if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
     const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
@@ -593,13 +595,14 @@ export function state(workspace: VaultWorkspace, year: number) {
     const day=holding.asOf.slice(0,10);
     if(day>(currentMarkets.get(holding.account)??''))currentMarkets.set(holding.account,day);
   }
+  const trackedAccounts=new Set([...bankBalances.map(balance=>balance.ledgerAccount),...events.filter(event=>event.sourceIds.length>0).map(event=>event.account)]);
   const accountValues=accounts.map(({account})=>{
     const saved=recorded.get(account);
     const manualBalance=activeManualBalances.get(account);
     const report=saved&&(currentMarkets.get(account)??'')<=saved.recordedOn&&
       (!manualBalance||saved.recordedOn>manualBalance.recordedOn)?saved:null;
     const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
-    return {account,amountEur:report?.amountEur??reconstructed,reconstructed,report,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
+    return {account,tracked:trackedAccounts.has(account),amountEur:report?.amountEur??reconstructed,reconstructed,report,savedReport:saved??null,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);
@@ -617,7 +620,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)

@@ -1,5 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
+import {Pencil,Plus} from 'lucide-react';
+import {euro} from './balance';
 import {accountName} from '@/lib/catalog';
 import {defaultCategoryMatches} from '@/lib/engine';
 import type {state} from '@/lib/vault-workspace';
@@ -55,7 +57,7 @@ export function DailyEntry({data,initial,account,category,save,close}:{data:Data
   </form>;
 }
 export function CashBalanceForm({data,account,save,close}:{data:Data;account?:string;save:Save;close?:()=>void}){
-  const [selected,select]=useState(account??'');
+  const selected=account??'';
   const [saving,setSaving]=useState(false);
   const current=data.accountValues.find(item=>item.account===selected);
   const cash=data.holdings.find(item=>item.account===selected&&item.key==='cash:EUR');
@@ -73,7 +75,6 @@ export function CashBalanceForm({data,account,save,close}:{data:Data;account?:st
     }finally{setSaving(false);}
   }
   return <form className="form-grid" onSubmit={submit}>
-    {account?<strong>{data.accounts.find(item=>item.account===account)?.displayName||accountName(account)}</strong>:<label>Account<select value={selected} onChange={event=>select(event.target.value)}><option value="">New manual account</option>{data.accounts.map(item=><option key={item.account} value={item.account}>{item.displayName||accountName(item.account)}</option>)}</select></label>}
     {!selected&&<label>Account name<input name="displayName" placeholder="Cash or savings" maxLength={120} required/></label>}
     <label>Actual cash balance in EUR<input key={selected} name="amountEur" defaultValue={cash&&cash.value!==null?cash.value:''} inputMode="decimal" required/></label>
     <label>Balance date<input name="recordedOn" type="date" defaultValue={today} max={today} required/></label>
@@ -83,91 +84,126 @@ export function CashBalanceForm({data,account,save,close}:{data:Data;account?:st
   </form>;
 }
 
-export function Accounts({data,save,openImports}:{data:Data;save:Save;openImports:()=>void}){
-  return <>
-  <section className="panel"><div className="panel-title"><h2>Account balances</h2><button onClick={openImports}>Import statement</button></div>
-    {!data.accountValues.length&&<p>Import a statement or set a manual balance to start.</p>}
-    <ul className="account-balance-list">{data.accountValues.map(item=>{
-      const profile=data.accounts.find(account=>account.account===item.account);
-      const holdings=data.holdings.filter(holding=>holding.account===item.account);
-      const missing=holdings.filter(holding=>holding.value===null).length;
-      const statement=data.statementAccounts.filter(account=>account.account===item.account).sort((a,b)=>b.date.localeCompare(a.date))[0];
-      return <li key={item.account}><span><strong>{profile?.displayName||accountName(item.account)}</strong>
-        <small>{item.report?'Reported by '+item.report.source+' · '+item.report.recordedOn:
-          item.usesManualBalance?'Manual cash balance from '+item.manualBalance?.recordedOn:
-          statement?'Statement balance from '+statement.date+' with later activity':
-          missing?missing+' positions without a price':item.amountEur===null?'No balance available':'Calculated from holdings'}</small></span>
-        <strong>{item.amountEur===null?'Unavailable':new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(Number(item.amountEur))}</strong></li>;
-    })}</ul>
-  </section>
-  <section className="panel"><h2>Manual cash balances</h2>
-    <p>Set a dated EUR balance for an account you manage manually. Later expenses, income and transfers update it. Saving a balance does not create an expense.</p>
-    <CashBalanceForm data={data} save={save}/></section><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
-    {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>
-      <label>{accountName(a.account)}<input type="text" name="displayName" defaultValue={a.displayName||accountName(a.account)} required/>{data.statementAccounts.filter(item=>item.account===a.account).map(item=><small key={item.currency}>Swedbank {item.position} balance · {item.currency} · {item.date}</small>)}</label><label>Color<input name="color" type="color" defaultValue={a.color||tint(a.account)}/></label><button>Save</button></form>)}
-    {!!data.accounts.length&&<details className="account-valuations">
-      <summary>Reported account balances</summary>
-      <p>Enter the total shown by your provider in EUR. Overview uses this dated total for the account. Individual holdings keep their own prices.</p>
-      {data.accounts.map(account=>{
-        const current=data.accountValues.find(item=>item.account===account.account)?.report;
-        return <form className="form-grid" key={account.account+':'+(current?.recordedOn??'')} onSubmit={async event=>{
-          event.preventDefault();
-          const fields=Object.fromEntries(new FormData(event.currentTarget));
-          await save('account/valuation',{...fields,account:account.account,amountEur:String(fields.amountEur).trim().replace(',','.')});
-        }}>
-          <div><strong>{account.displayName||accountName(account.account)}</strong></div>
-          <label>Reported balance in EUR<input name="amountEur" defaultValue={current?.amountEur??''} inputMode="decimal" required/></label>
-          <label>Recorded date<input name="recordedOn" type="date" defaultValue={current?.recordedOn??new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date())} required/></label>
-          <label>Source<input name="source" defaultValue={current?.source??''} placeholder="Provider app or statement" minLength={2} maxLength={100} required/></label>
-          <div><button>Save reported balance</button> {current&&<button type="button" onClick={()=>void save('account/valuation/remove',{account:account.account})}>Remove reported balance</button>}</div>
-        </form>;
-      })}
-    </details>}
-    {!data.accounts.length&&<p>Set a manual balance, import a statement, or record your first entry to create an account.</p>}</section>
-    <section className="panel">
-      <div className="panel-title"><h2>VID account register</h2><button onClick={openImports}>Import VID account list</button></div>
-      <p>Upload the account-register XML exported from VID EDS. An account record can be linked to bank activity. Investment-account status requires separate registration evidence.</p>
-      {!data.vidAccounts.length && <p>No VID account records imported.</p>}
-      {data.vidAccounts.map(item=><form className="account-editor" key={item.id} onSubmit={event=>{
-        event.preventDefault();
-        const account=String(new FormData(event.currentTarget).get('account')||'');
-        void save('account/vid',{id:item.id,account});
-      }}>
-        <div><strong>{item.institution} · •••• {item.lastFour}</strong><small>{[item.type,item.opened && 'Opened '+item.opened].filter(Boolean).join(' · ')}</small></div>
-        <label>Tracked account<select key={item.account} name="account" required defaultValue={item.account??''}>
-          <option value="" disabled>Choose an account</option>
-          {data.accounts.map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}
-        </select></label>
-        <button disabled={!data.accounts.length}>Link account</button>
-      </form>)}
-    </section></>;
+function VidAccountLink({record,accounts,save,busy,onSaved}:{record:Data['vidAccounts'][number];accounts:Data['accounts'];save:Save;busy:boolean;onSaved?:()=>void}){
+  return <form className="form-grid" onSubmit={async event=>{
+    event.preventDefault();
+    const account=String(new FormData(event.currentTarget).get('account')??'');
+    if(await save('account/vid',{id:record.id,account}))onSaved?.();
+  }}>
+    <label>Ledger account<select key={record.account} name="account" required defaultValue={record.account??''}>
+      <option value="" disabled>Choose an account</option>
+      {accounts.map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}
+    </select></label>
+    <div><button disabled={busy||!accounts.length}>{record.account?'Update VID link':'Link VID record'}</button></div>
+  </form>;
+}
 
+export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openImports:()=>void;busy:boolean}){
+  const [editing,setEditing]=useState('');
+  const [adding,setAdding]=useState(false);
+  const known=new Set(data.accounts.map(account=>account.account));
+  const unlinked=data.vidAccounts.filter(item=>!item.account||!known.has(item.account));
+  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date());
+  const toggle=(id:string)=>{setAdding(false);setEditing(previous=>previous===id?'':id);};
+  return <section className="panel accounts-panel">
+    <div className="panel-title"><h2>Account balances</h2><div className="heading-actions">
+      <button onClick={openImports}>Import statement</button>
+      <button className="primary" aria-expanded={adding} onClick={()=>{setEditing('');setAdding(value=>!value);}}><Plus size={16}/>Add manual account</button>
+    </div></div>
+    {adding&&<div className="account-inline-editor"><h3>New manual account</h3><CashBalanceForm data={data} save={save} close={()=>setAdding(false)}/></div>}
+    {!data.accountValues.length&&!unlinked.length&&!adding&&<p>Import a statement or add a manual account to start.</p>}
+    <ul className="account-balance-list">
+    {data.accountValues.map(item=>{
+      const profile=data.accounts.find(account=>account.account===item.account);
+      const name=profile?.displayName||accountName(item.account);
+      const missing=data.holdings.filter(holding=>holding.account===item.account&&holding.value===null).length;
+      const statements=data.statementAccounts.filter(account=>account.account===item.account);
+      const linked=data.vidAccounts.filter(record=>record.account===item.account);
+      const statement=statements.reduce<(typeof statements)[number]|undefined>((latest,current)=>!latest||current.date>latest.date?current:latest,undefined);
+      const id='account:'+item.account;
+      const report=item.savedReport;
+      const source=item.report?'Reported by '+item.report.source+' · '+item.report.recordedOn:
+        item.usesManualBalance?'Manual cash balance from '+item.manualBalance?.recordedOn:
+        statement?'Statement balance from '+statement.date+' with later activity':
+        item.amountEur===null?'No balance available':'Calculated from holdings';
+      return <li key={id}>
+        <div className="account-summary"><span className="account-swatch" aria-hidden="true" style={{background:profile?.color||tint(item.account)}}/>
+          <div className="account-summary-name"><strong>{name}</strong> <span className="badge">{item.tracked?'Tracked':'Manual'}</span>
+            {!!linked.length&&<span className="badge">VID linked</span>}<small>{source}{missing>0&&!item.report?' · '+missing+' unpriced positions':''}</small>
+          </div>
+          <strong className="account-amount">{item.amountEur===null?'Unavailable':euro(Number(item.amountEur))}</strong>
+          <button type="button" className="account-edit-button" aria-label={'Edit '+name} title={'Edit '+name} aria-expanded={editing===id} onClick={()=>toggle(id)}><Pencil size={17} aria-hidden="true"/></button>
+        </div>
+        {editing===id&&<div className="account-inline-editor">
+          <form className="form-grid" onSubmit={event=>{
+            event.preventDefault();
+            void save('account/display',{account:item.account,...Object.fromEntries(new FormData(event.currentTarget))});
+          }}><label>Account name<input autoFocus name="displayName" defaultValue={name} maxLength={Math.max(80,name.length)} required/></label>
+            <label>Color<input name="color" type="color" defaultValue={profile?.color||tint(item.account)}/></label>
+            <div><button className="primary" disabled={busy}>Save account details</button></div>
+          </form>
+          <details><summary>Manual cash balance</summary><CashBalanceForm data={data} account={item.account} save={save}/></details>
+          <details><summary>Reported balance{report&&!item.report?' · saved, superseded':''}</summary>
+            <form key={report?.amountEur+'|'+report?.recordedOn+'|'+report?.source} className="form-grid" onSubmit={event=>{
+              event.preventDefault();
+              const fields=Object.fromEntries(new FormData(event.currentTarget));
+              void save('account/valuation',{...fields,account:item.account,amountEur:String(fields.amountEur).trim().replace(',','.')});
+            }}>
+              <label>Reported balance in EUR<input name="amountEur" defaultValue={report?.amountEur??''} inputMode="decimal" required/></label>
+              <label>Recorded date<input name="recordedOn" type="date" defaultValue={report?.recordedOn??date} required/></label>
+              <label>Source<input name="source" defaultValue={report?.source??''} placeholder="Provider app or statement" minLength={2} maxLength={100} required/></label>
+              <div><button disabled={busy}>Save reported balance</button> {report&&<button type="button" disabled={busy} onClick={()=>void save('account/valuation/remove',{account:item.account})}>Remove reported balance</button>}</div>
+            </form>
+          </details>
+          {(statements.length>0||linked.length>0)&&<details><summary>Statements and VID records</summary>
+            {statements.map(statement=><p key={statement.currency}>Swedbank {statement.position} balance · {statement.currency} · {statement.date}</p>)}
+            {linked.map(record=><div key={record.id}><strong>{record.institution} · •••• {record.lastFour}</strong>
+              {record.opened&&<p>Opened {record.opened}</p>}<VidAccountLink record={record} accounts={data.accounts} save={save} busy={busy}/>
+            </div>)}
+          </details>}
+        </div>}
+      </li>;
+    })}
+    {unlinked.map(record=>{
+      const id='vid:'+record.id;
+      const name=record.institution+' · •••• '+record.lastFour;
+      return <li key={id}>
+        <div className="account-summary"><span className="account-swatch" aria-hidden="true"/>
+          <div className="account-summary-name"><strong>{name}</strong> <span className="badge">VID only</span><small>{[record.type,record.opened&&'Opened '+record.opened,'Awaiting a Ledger account link'].filter(Boolean).join(' · ')}</small></div>
+          <strong className="account-amount">Unavailable</strong>
+          <button type="button" className="account-edit-button" aria-label={'Edit '+name} title={'Edit '+name} aria-expanded={editing===id} onClick={()=>toggle(id)}><Pencil size={17} aria-hidden="true"/></button>
+        </div>
+        {editing===id&&<div className="account-inline-editor"><VidAccountLink record={record} accounts={data.accounts} save={save} busy={busy} onSaved={()=>setEditing('')}/></div>}
+      </li>;
+    })}
+    </ul>
+  </section>;
 }
 
 export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:(id:string)=>Promise<boolean>}){
   const [direction,setDirection]=useState<'spending'|'income'>('spending');
   const categories=direction==='income'?data.incomeCategories:data.spendingCategories;
-  return <section className="panel">
+  return <section className="panel category-settings">
     <h2>Categories and rules</h2>
     <label>Transaction direction<select value={direction} onChange={event=>setDirection(event.target.value==='income'?'income':'spending')}><option value="spending">Spending</option><option value="income">Income</option></select></label>
     <p>Rules apply to matching imported transactions, including past transactions. A category chosen on an individual transaction takes priority.</p>
-    <form className="inline-form" onSubmit={async event=>{
+    <form className="inline-form category-create-form" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
       if(await save('categories/create',{...Object.fromEntries(new FormData(form)),direction}))form.reset();
     }}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>
-    <form className="inline-form" onSubmit={async event=>{
+    <form className="inline-form category-match-form" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
       if(await save('categories/rule',{...Object.fromEntries(new FormData(form)),direction}))form.reset();
     }}>
-      <label>Matching names, one per line<textarea name="contains" required minLength={2} maxLength={3000} placeholder={'Merchant name\nAlternate statement label'}/></label>
+      <label className="category-match-names">Matching names<textarea aria-describedby="match-names-help" name="contains" required minLength={2} maxLength={3000} placeholder={'Merchant name\nAlternate statement label'}/><small id="match-names-help">One name per line</small></label>
       <label>Category<select name="category" aria-label="Category for description rule">{categories.map(category=><option key={category}>{category}</option>)}</select></label>
       <label>Match against<select name="matchMode"><option value="merchant">Merchant name</option><option value="phrase">Full statement description</option></select></label>
       <button>Save matching names</button>
     </form>
     {direction==='spending'&&<details><summary>Built-in matching names</summary><dl>{categories.map(category=><div key={category}><dt className="category-label"><CategoryIcon category={category}/>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>}
-    {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="account-editor" onSubmit={event=>{
+    {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="account-editor category-rule-row" onSubmit={event=>{
       event.preventDefault();
       void save('categories/rule',{contains:rule.contains,direction,matchMode:rule.matchMode??'legacy',...Object.fromEntries(new FormData(event.currentTarget))});
     }}>
