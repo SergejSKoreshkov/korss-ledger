@@ -10,7 +10,7 @@ import type {state} from '@/lib/vault-workspace';
 
 const actionColor={Buy:'#198879',Sell:'#bb524b',Transfer:'#7863c8',Dividend:'#c28729',Swap:'#427eb2'};
 
-export function Evolution({vault,data,account,edit,openEvent,range,setRange}:{vault:ClientVault;data:ReturnType<typeof state>;account:string;edit:(key:string)=>void;openEvent:(id:string)=>void;range:number|'all';setRange:(value:number|'all')=>void}){
+export function Evolution({vault,data,account,setAccount,edit,openEvent,range,setRange}:{vault:ClientVault;data:ReturnType<typeof state>;account:string;setAccount:(value:string)=>void;edit:(key:string)=>void;openEvent:(id:string)=>void;range:number|'all';setRange:(value:number|'all')=>void}){
   const [result,setResult]=useState<ReturnType<typeof portfolioHistory>>();
   const [error,setError]=useState('');
   const [selected,select]=useState('');
@@ -30,6 +30,7 @@ export function Evolution({vault,data,account,edit,openEvent,range,setRange}:{va
   useEffect(()=>{setResult(undefined);select('');hover('');},[account,range]);
   const history=result?.history||[];
   const active=history.find(p=>p.day===(hovered||selected))||history.at(-1);
+  const activeIndex=active?history.indexOf(active):0;
   const firstMs=Date.parse(history[0]?.day??'');
   const duration=Date.parse(history.at(-1)?.day??'')-firstMs;
   const dayAt=(position:number)=>{
@@ -53,13 +54,15 @@ export function Evolution({vault,data,account,edit,openEvent,range,setRange}:{va
     deposits+=i?' H'+x(p.day)+' V'+y(p.contributions):'M0 '+y(p.contributions);
   });
   return <section className="panel evolution-panel">
-    <div className="balance-title"><h2>Portfolio evolution</h2><select aria-label="Evolution period" value={range} onChange={e=>setRange(e.target.value==='all'?'all':Number(e.target.value))}><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option><option value="all">All time</option></select></div>
-    <p>{account?displayName(account):'Investment accounts'} · EUR</p>
+    <div className="balance-title"><h2>Portfolio value over time</h2></div>
+    <div className="section-controls"><label>Account<select value={account} onChange={event=>setAccount(event.target.value)}><option value="">All investment accounts</option>
+      {data.accounts.map(item=><option key={item.account} value={item.account}>{displayName(item.account)}</option>)}
+    </select></label><label>Period<select aria-label="Evolution period" value={range} onChange={e=>setRange(e.target.value==='all'?'all':Number(e.target.value))}><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option><option value="all">All time</option></select></label></div>
     {error&&<p role="alert">{error}</p>}
     {!result&&!error&&<p>Loading price history…</p>}
-    {result&&<><div className="evolution-key"><span>● Value at available dated prices</span><span>● Recorded net contributions</span></div>
+    {result&&<><div className="evolution-layout"><div><div className="evolution-key"><span>● Market value (€)</span><span>● Net contributions (€)</span></div>
     {!!history.some(point=>point.actions.length)&&<div className="evolution-key" aria-label="Portfolio actions">
-      {Object.entries(actionColor).map(([label,color])=><span key={label} style={{color}}>◆ {label}</span>)}
+      {Object.entries(actionColor).map(([label,color])=><span key={label}><i aria-hidden="true" style={{color}}>◆</i> {label}</span>)}
     </div>}
     <svg viewBox="0 0 600 184" preserveAspectRatio="none" className="inspect-chart" role="img"
       onPointerMove={event=>{if(event.pointerType==='mouse')hover(dayAt(chartPosition(event)));}}
@@ -75,9 +78,15 @@ export function Evolution({vault,data,account,edit,openEvent,range,setRange}:{va
         return <path key={point.day+label} fill={actionColor[label]} d={`M${cx} ${cy-2} l2 2 -2 2 -2 -2 Z`}><title>{point.day} · {label}</title></path>;
       }))}
     </svg>
-    {!!history.length&&<input type="range" aria-label="Inspect chart date" min="0" max={history.length-1} value={active?history.indexOf(active):0} aria-valuetext={active?.day} onChange={e=>{hover('');select(history[Number(e.target.value)].day);}}/>}
+    {!!history.length&&<input type="range" aria-label="Inspect chart date" min="0" max={history.length-1} value={activeIndex} aria-valuetext={active?.day} onChange={e=>{hover('');select(history[Number(e.target.value)].day);}}/>}
     {!!history.length&&<p><small>{history[0].day} to {history.at(-1)?.day}</small></p>}
-    {active&&<p>{active.day} · Estimated value {active.value===null?'unavailable':euro(Number(active.value))} · Net contributions {euro(Number(active.contributions))}{active.missing?(' · '+active.missing+' unavailable positions'):''}{active.carried?' · '+active.carried+' carried prices':''}</p>}
+    </div><div className="evolution-inspector">
+    {active&&<><div className="section-controls"><label>Inspect date<input type="date" min={history[0]?.day} max={history.at(-1)?.day} value={active.day} onChange={event=>{
+      if(!event.target.value)return;hover('');select(dayAt((Date.parse(event.target.value)-firstMs)/Math.max(1,duration)));
+    }}/></label>
+    <button disabled={activeIndex<=0} onClick={()=>{hover('');select(history[activeIndex-1].day);}}>Previous day</button>
+    <button disabled={activeIndex>=history.length-1} onClick={()=>{hover('');select(history[activeIndex+1].day);}}>Next day</button></div>
+    <p>{active.day} · Estimated value {active.value===null?'unavailable':euro(Number(active.value))} · Net contributions {euro(Number(active.contributions))}{active.missing?(' · '+active.missing+' unavailable positions'):''}{active.carried?' · '+active.carried+' carried prices':''}</p></>}
     {!!active?.accounts.length&&<div className="table-wrap">
       <table className="chart-breakdown"><caption>Account breakdown for {active.day}</caption>
         <thead><tr><th>Account</th><th>Value</th><th>Net contributions</th><th>Valuation</th></tr></thead>
@@ -92,6 +101,7 @@ export function Evolution({vault,data,account,edit,openEvent,range,setRange}:{va
         <span>{action.description||action.label}<small>{displayName(action.account)}</small></span><strong>{action.label}{action.symbol?' · '+action.symbol:''}</strong>
       </button>)}
     </div>}
+    </div></div>
     <small>Statement and manual prices apply on their recorded dates. Market history fills available dates, and the last known price is carried forward when a close is missing. Values are partial when positions lack usable prices or have negative balances. Contributions count recorded cash deposits less withdrawals for the accounts shown.{history.at(-1)?.unknownFlows?' Some transfers or amounts lack a usable value.':''}</small>
     {!portfolio&&<p>Add dated asset prices to chart market value.</p>}
     <h3>Asset price growth</h3><div className="table-wrap"><table><thead><tr><th>Instrument</th><th>EUR price change</th><th>Observed dates</th></tr></thead><tbody>

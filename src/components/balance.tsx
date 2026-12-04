@@ -13,7 +13,7 @@ export function tint(key:string){
   const known:Record<string,string>={revolut:hues[0],cdc:hues[1],'cdc-card':hues[4]};
   return known[key.split(':').at(-1)!]||hues[[...key].reduce((n,c)=>n+c.charCodeAt(0),0)%hues.length];
 }
-export default function Balance({data,navigate,openEvent,entry,editBalance}:{data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void;editBalance:(account:string)=>void}){
+export default function Balance({data,navigate,openEvent,entry,editBalance,detailOnly=false}:{detailOnly?:boolean;data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void;editBalance:(account:string)=>void}){
   const days=data.events.map(e=>taxDate(e.date));
   const today=taxDate(new Date().toISOString());
   const expenseById=new Map(data.expenses.rows.map(row=>[row.eventId,row]));
@@ -93,11 +93,10 @@ export default function Balance({data,navigate,openEvent,entry,editBalance}:{dat
   }
   return <div className="daily-sheet">
     <div className="month-switch"><button aria-label="Previous month" disabled={month===1} onClick={()=>setMonth(month-1)}><ChevronLeft size={17}/></button><strong>{new Date(data.year,month-1,15).toLocaleDateString('en',{month:'long',year:'numeric'})}</strong><button aria-label="Next month" disabled={month===12} onClick={()=>setMonth(month+1)}><ChevronRight size={17}/></button></div>
-    <div className="sheet-tabs">{[['Balance','overview'],['Operations','transactions'],['Portfolio','assets'],['Taxes','taxes']].map(([label,id])=><button key={id} aria-current={id==='overview'?'page':undefined} onClick={()=>navigate(id)}>{label}</button>)}</div>
-    <section className="quick-log">
+    {!detailOnly&&<section className="quick-log">
       <div className="balance-title"><h2>Add an expense</h2><button onClick={()=>entry('Income',selected)}><Plus size={15}/> Income</button></div>
       <div className="quick-categories">{data.spendingCategories.map(category=><button key={category} onClick={()=>entry('Expense',selected,category)}><CategoryIcon category={category}/>{category}</button>)}</div>
-    </section>
+    </section>}
     <section className="sheet-hero"><small>{selected?title(selected):'All accounts'} · {currentReport?'Reported balance':'Latest available value'}</small><h2>{valued.length?euro(total):'—'}</h2>
     {currentReport?<small>{currentReport.source} · recorded {currentReport.recordedOn}</small>:!!reports&&<small>Includes {reports} dated provider {reports===1?'balance':'balances'}.</small>}
     {manualBalance?.usesManualBalance&&<small>Manual cash balance from {manualBalance.manualBalance?.recordedOn}, updated by later activity.</small>}
@@ -116,7 +115,7 @@ export default function Balance({data,navigate,openEvent,entry,editBalance}:{dat
     <div className="sheet-accounts">{accounts.map(account=>{
       const held=data.holdings.filter(item=>item.account===account);
       const report=valueByAccount.get(account)?.report;
-      const hasBalance=valueByAccount.get(account)?.amountEur!=null||!held.length&&lastActivity.has(account);
+      const hasBalance=valueByAccount.get(account)?.amountEur!=null;
       const registered=registryByAccount.get(account);
       return <button key={account} aria-pressed={account===selected} onClick={()=>selectAccount(account)}>
         <span>{title(account)}</span><strong>{hasBalance?euro(amount(account)):'—'}</strong>
@@ -133,7 +132,7 @@ export default function Balance({data,navigate,openEvent,entry,editBalance}:{dat
       <ul>{needsStatement.map(account=><li key={account.id}><strong>{account.institution} · •••• {account.lastFour}</strong><small>{account.type||'VID account'}</small></li>)}</ul>
     </section>}
     {selected&&<div className="chart-controls"><button onClick={()=>editBalance(selected)}>Update cash balance</button><button onClick={()=>select('')}>Clear account filter</button></div>}
-    <div className="balance-title"><h2>Operations</h2><small>Daily income and spending</small></div>
+    <div className="balance-title"><h2>Daily cash flow</h2><small>Daily income and spending</small></div>
     <div className="pulse" role="group" aria-label="Daily income and spending" onPointerLeave={()=>hoverDay(null)}>
       {flows.map((d,i)=><button type="button" key={i} tabIndex={-1} aria-pressed={selectedDay===i}
         aria-label={dayLabel(i)+' · Income '+euro(d.income)+' · Spending '+euro(d.spend)}
@@ -152,7 +151,7 @@ export default function Balance({data,navigate,openEvent,entry,editBalance}:{dat
       <strong>{dayLabel(previewDay)}</strong> · Income {euro(flows[previewDay].income)} · Spending {euro(flows[previewDay].spend)} · Net {euro(flows[previewDay].income-flows[previewDay].spend)}
     </p>}
     <div className="daily-actions">{['Expense','Income','Transfer'].map(k=><button key={k} onClick={()=>entry(k,selected)}><Plus size={14}/>{k}</button>)}</div>
-    <div className="sheet-bottom"><section><h2>{selectedDay===null?'Recent operations':'Operations on '+dayLabel(selectedDay)}</h2>{selectedActivity.slice(-5).reverse().map(({e,date})=><button className="operation-line" key={e.id} onClick={()=>openEvent(e.id)}><span>{e.description}<small>{date} · {title(e.account)}</small></span><strong>{e.valueEur===null?e.symbol:euro(Number(e.valueEur))}</strong></button>)}{!selectedActivity.length&&<p>No operations in this period.</p>}</section>
+    <div className="sheet-bottom"><section><h2>{selectedDay===null?'Recent transactions':'Transactions on '+dayLabel(selectedDay)}</h2>{selectedActivity.slice(-5).reverse().map(({e,date})=><button className="operation-line" key={e.id} onClick={()=>openEvent(e.id)}><span>{e.description}<small>{date} · {title(e.account)}</small></span><strong>{e.valueEur===null?e.symbol:euro(Number(e.valueEur))}</strong></button>)}{!selectedActivity.length&&<p>No operations in this period.</p>}</section>
     <section><h2>{selectedDay===null?'Spending by category':'Spending by category on '+dayLabel(selectedDay)}</h2>{[...categories].sort((a,b)=>b[1]-a[1]).map(([k,v])=><div className="category-line" key={k}><span className="category-label"><CategoryIcon category={k}/>{k}</span><strong>{euro(v)}</strong></div>)}{!categories.size&&<p>No recorded spending in this period.</p>}</section></div>
   </div>;
 }

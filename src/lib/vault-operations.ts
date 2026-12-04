@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {csv} from './csv';
 import {categoryMatchText} from './engine';
 import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evolution';
-import {taxDate} from './money';
+import {D,taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
 import {exportDk} from './vid';
 import {reviewGroups} from './review-groups';
@@ -285,6 +285,24 @@ export function createExport(workspace: VaultWorkspace, path: string, year: numb
   };
   if (path === 'export/income') return {text: csv(current.tax.income), name: 'D2-income-worksheet-' + year + '.csv', type: 'text/csv'};
   if (path === 'export/expenses') return {text: csv(current.expenses.rows), name: 'expenses-' + year + '.csv', type: 'text/csv'};
+  if (path === 'export/holdings') return {
+    text: csv(current.holdings.map(holding=>({
+      account:holding.account,instrument:holding.name,quantity:holding.quantity,priceEur:holding.price,
+      valueEur:holding.value,priceSource:holding.provider,priceDate:holding.asOf??null
+    }))), name:'holdings-'+taxDate(new Date().toISOString())+'.csv', type:'text/csv'
+  };
+  if (path === 'export/cash-flow') {
+    const months=Array.from({length:12},(_,index)=>{
+      const month=year+'-'+String(index+1).padStart(2,'0');
+      const expenses=current.expenses.rows.filter(row=>row.date.startsWith(month));
+      const income=current.income.rows.filter(row=>row.date.startsWith(month));
+      const spent=expenses.reduce((total,row)=>row.missingFx?total:total.plus(row.amount??0),D(0));
+      const received=income.reduce((total,row)=>row.missingFx?total:total.plus(row.amount??0),D(0));
+      return {month,incomeEur:received.toFixed(2),spendingEur:spent.toFixed(2),netCashFlowEur:received.minus(spent).toFixed(2),
+        missingExchangeRates:[...income,...expenses].filter(row=>row.missingFx).length};
+    });
+    return {text:csv(months),name:'cash-flow-'+year+'.csv',type:'text/csv'};
+  }
   if (path === 'export/evidence') {
     const files = workspace.imports.filter(item => item.status === 'committed').map(({filename, sha256, scope}) => ({filename, sha256, scope}));
     const {tax: report, accounts, rates, events} = current;

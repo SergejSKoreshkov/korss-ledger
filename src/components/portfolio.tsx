@@ -32,7 +32,7 @@ export function Portfolio({data,account,setAccount,edit,openEvent}:Props){
   const inspectionKeys=account?data.assets.filter(a=>positions.some(p=>p.key===a.key)||events.some(e=>involves(e,a.key))):data.assets;
   function inspect(key:string){setChosen(key);setLimit(12);}
   return <section className="panel portfolio-analysis">
-    <div className="balance-title"><h2>Portfolio analysis</h2><select aria-label="Analysis account" value={account} onChange={e=>{setAccount(e.target.value);inspect('');}}><option value="">All accounts</option>{data.accounts.map(a=><option key={a.account} value={a.account}>{accountLabel(a.account)}</option>)}</select></div>
+    <h2>Portfolio analysis</h2>
     <div className="portfolio-summary"><div><small>Largest exposure</small><strong>{largest?largest.percent.toFixed(1)+'%':'—'}</strong><small>{largest?name(largest.key):'No positive priced holdings'}</small></div>
     <div><small>Top three combined</small><strong>{largest?instruments.slice(0,3).reduce((n,p)=>n+p.percent,0).toFixed(1)+'%':'—'}</strong><small>Of positive priced holdings</small></div>
     <div><small>Price coverage</small><strong>{positions.length-missing.length} / {positions.length}</strong><small>Positions with valuations</small></div></div>

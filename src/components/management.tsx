@@ -10,30 +10,49 @@ type Save=(path:string,body:Record<string,unknown>)=>Promise<boolean>;
 export function DailyEntry({data,initial,account,category,save,close}:{data:Data;initial:string;account:string;category:string;save:Save;close:()=>void}){
   const [kind,setKind]=useState(initial||'Expense');
   const [saving,setSaving]=useState(false);
-  const recent=data.events.findLast(e=>e.rawKind==='manual'&&['INCOME','EXPENSE'].includes(e.kind));
+  const [selectedCategory,setCategory]=useState(category);
+  const recent=data.events.findLast(event=>event.rawKind==='manual'&&['INCOME','EXPENSE'].includes(event.kind));
   const defaultAccount=account||recent?.account||'Cash';
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga'}).format(new Date());
-  async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(saving)return;
-    const fields=Object.fromEntries(new FormData(e.currentTarget));
+  const recentCategories=[...new Set(data.expenses.rows.slice(-20).reverse().map(row=>row.category))].slice(0,4);
+  const display=(id:string)=>data.accounts.find(item=>item.account===id)?.displayName||accountName(id);
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(saving)return;
+    const fields=Object.fromEntries(new FormData(event.currentTarget));
     const amount=String(fields.amount).trim().replace(',','.');
     setSaving(true);
-    try{
-      if(await save('daily',{...fields,amount,description:String(fields.description||'').trim()||String(kind==='Expense'?fields.category:kind),kind:kind==='Expense'?'EXPENSE':kind==='Income'?'INCOME':'INTERNAL'}))close();
-    }finally{setSaving(false);}
+    try {
+      if(await save('daily',{...fields,amount,description:String(fields.description||'').trim()||String(kind==='Expense'?fields.category:kind),
+        kind:kind==='Expense'?'EXPENSE':kind==='Income'?'INCOME':'INTERNAL'}))close();
+    } finally {setSaving(false);}
   }
-  return <form onSubmit={submit}><h2>{kind==='Expense'&&category?<span className="category-label"><CategoryIcon category={category}/>{category}</span>:'Add '+kind.toLowerCase()}</h2>
-    {!category&&<label>Operation<select value={kind} onChange={e=>setKind(e.target.value)}>{['Expense','Income','Transfer'].map(k=><option key={k}>{k}</option>)}</select></label>}
-    <label>Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00" required/></label>
-    {kind!=='Transfer'&&(kind==='Expense'&&category?<input name="category" type="hidden" value={category}/>:<label>Category<select key={kind} name="category" defaultValue="Other">{(kind==='Income'?data.incomeCategories:data.spendingCategories).map(c=><option key={c}>{c}</option>)}</select></label>)}
-    <details open={kind==='Transfer'}><summary>{defaultAccount} · {date} · Edit details</summary>
+  function changeKind(value:string){setKind(value);setCategory('');}
+  return <form onSubmit={submit}>
+    <h2>Add {kind.toLowerCase()}</h2>
+    <div className="entry-types" role="group" aria-label="Transaction type">
+      {['Expense','Income','Transfer'].map(value=><button key={value} type="button" aria-pressed={kind===value} onClick={()=>changeKind(value)}>{value}</button>)}
+    </div>
+    <label className="entry-amount">Amount in EUR<input name="amount" autoFocus inputMode="decimal" placeholder="0.00"
+      pattern="[0-9]{1,12}([.,][0-9]{1,2})?" title="Enter a positive amount with up to two decimal places" required/></label>
+    {kind!=='Transfer'&&<>
+      <label>Category<select name="category" value={selectedCategory} onChange={event=>setCategory(event.target.value)} required>
+        <option value="">Choose category</option>{(kind==='Income'?data.incomeCategories:data.spendingCategories).map(name=><option key={name}>{name}</option>)}
+      </select></label>
+      {kind==='Expense'&&recentCategories.length>0&&<div className="entry-categories" role="group" aria-label="Recent categories">
+        {recentCategories.map(name=><button key={name} type="button" aria-pressed={selectedCategory===name} onClick={()=>setCategory(name)}>{name}</button>)}
+      </div>}
+    </>}
+    <details className="entry-details" open={kind==='Transfer'||undefined}>
+      <summary>{display(defaultAccount)} · {date} · Edit details</summary>
       <label>{kind==='Transfer'?'From account':'Account'}<input name="account" list="accounts-list" defaultValue={defaultAccount} required/></label>
-      <datalist id="accounts-list">{data.accounts.map(a=><option key={a.account} value={a.account}>{a.displayName||accountName(a.account)}</option>)}</datalist>
+      <datalist id="accounts-list">{data.accounts.map(item=><option key={item.account} value={item.account}>{display(item.account)}</option>)}</datalist>
       {kind==='Transfer'&&<label>To account<input name="destination" list="accounts-list" required/></label>}
-      <label>Description (optional)<input name="description"/></label>
+      <label>Description (optional)<input name="description" maxLength={200}/></label>
       <label>Date<input type="date" name="date" defaultValue={date} required/></label>
     </details>
-    <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button></form>
+    <button className="primary" disabled={saving}>{saving?'Saving…':'Save '+kind.toLowerCase()}</button>
+  </form>;
 }
 export function CashBalanceForm({data,account,save,close}:{data:Data;account?:string;save:Save;close?:()=>void}){
   const [selected,select]=useState(account??'');
@@ -65,7 +84,23 @@ export function CashBalanceForm({data,account,save,close}:{data:Data;account?:st
 }
 
 export function Accounts({data,save,openImports}:{data:Data;save:Save;openImports:()=>void}){
-  return <><section className="panel"><h2>Manual cash balances</h2>
+  return <>
+  <section className="panel"><div className="panel-title"><h2>Account balances</h2><button onClick={openImports}>Import statement</button></div>
+    {!data.accountValues.length&&<p>Import a statement or set a manual balance to start.</p>}
+    <ul className="account-balance-list">{data.accountValues.map(item=>{
+      const profile=data.accounts.find(account=>account.account===item.account);
+      const holdings=data.holdings.filter(holding=>holding.account===item.account);
+      const missing=holdings.filter(holding=>holding.value===null).length;
+      const statement=data.statementAccounts.filter(account=>account.account===item.account).sort((a,b)=>b.date.localeCompare(a.date))[0];
+      return <li key={item.account}><span><strong>{profile?.displayName||accountName(item.account)}</strong>
+        <small>{item.report?'Reported by '+item.report.source+' · '+item.report.recordedOn:
+          item.usesManualBalance?'Manual cash balance from '+item.manualBalance?.recordedOn:
+          statement?'Statement balance from '+statement.date+' with later activity':
+          missing?missing+' positions without a price':item.amountEur===null?'No balance available':'Calculated from holdings'}</small></span>
+        <strong>{item.amountEur===null?'Unavailable':new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(Number(item.amountEur))}</strong></li>;
+    })}</ul>
+  </section>
+  <section className="panel"><h2>Manual cash balances</h2>
     <p>Set a dated EUR balance for an account you manage manually. Later expenses, income and transfers update it. Saving a balance does not create an expense.</p>
     <CashBalanceForm data={data} save={save}/></section><section className="panel"><h2>Tracked accounts</h2><p>Imports recognize accounts by platform and account label. Change the name or color here. A matching bank account number reuses its tracked account. Swedbank balances use the latest statement balance and any later transactions.</p>
     {data.accounts.map(a=><form className="account-editor" key={a.account} onSubmit={e=>{e.preventDefault();void save('account/display',{account:a.account,...Object.fromEntries(new FormData(e.currentTarget))});}}>

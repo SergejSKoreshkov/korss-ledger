@@ -47,11 +47,10 @@ export default function Ledger() {
 
   return <main className="login">
     <div className="login-art">
-      <span className="brand">◈ Korss Ledger</span>
-      <h1>Your money.<br/>The whole picture.</h1>
-      <p>A private workspace for your investments, everyday spending and Latvian taxes.</p>
+      <span className="brand"><span className="brand-mark" aria-hidden="true"/>Korss Ledger</span>
+      <h1>Track spending, investments and Latvian taxes.</h1>
+      <p>A private workspace for your money.</p>
       <div className="login-lines"><i/><i/><i/><i/><i/></div>
-      <small>Revolut · Crypto.com · VID EDS</small>
     </div>
     <form autoComplete="off" onSubmit={async event => {
       event.preventDefault();
@@ -70,8 +69,9 @@ export default function Ledger() {
         setBusy(false);
       }
     }}>
+      <span className="brand login-mobile-brand"><span className="brand-mark" aria-hidden="true"/>Korss Ledger</span>
       <h2>{registering ? 'Save your private key' : 'Unlock Korss Ledger'}</h2>
-      <p>{registering ? 'Your key signs you in and decrypts your workspace. If you lose it, you lose access to your data permanently.' : 'Enter the private key you saved when you created your account.'}</p>
+      <p>{registering ? 'Your key signs you in and decrypts your workspace. If you lose it, you lose access to your data permanently.' : 'Use the private key you saved to sign in and unlock your workspace.'}</p>
       {registering ? <>
         <label>Private key<textarea readOnly spellCheck={false} value={privateKey}/></label>
         <button type="button" onClick={downloadKey}>Download private key</button>
@@ -81,12 +81,12 @@ export default function Ledger() {
         </label>
       </> : <label>Private key<input type="password" autoComplete="off" spellCheck={false} required value={privateKey} onChange={event => setPrivateKey(event.target.value)}/></label>}
       {error && <p role="alert" className="error">{error}</p>}
-      <button className="primary" disabled={busy || (registering && !saved)}>{busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}</button>
+      <button className="primary" disabled={busy || (registering && !saved)}>{busy ? 'Please wait…' : registering ? 'Finish creating workspace' : 'Sign in'}</button>
       {registering ? <button type="button" disabled={busy} onClick={() => {
         setPrivateKey('');
         setRegistering(false);
         setError('');
-      }}>Back to sign in</button> : <button type="button" disabled={busy} onClick={() => void beginRegistration()}>Register</button>}
+      }}>Back to sign in</button> : <button type="button" disabled={busy} onClick={() => void beginRegistration()}>Create workspace</button>}
     </form>
   </main>;
 }

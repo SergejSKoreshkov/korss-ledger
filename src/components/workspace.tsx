@@ -1,7 +1,10 @@
 'use client';
-import {useEffect,useState,useMemo, type FormEvent, type ReactNode} from 'react';
-import {LayoutDashboard,Wallet,ArrowLeftRight,ReceiptText,Landmark,Upload,Settings,Search,Plus,Download,RefreshCw,Check,AlertCircle,X,ChevronRight,LogOut,FileText,Coins,Menu} from 'lucide-react';
+import {useEffect,useState,useMemo,useRef, type MouseEvent, type FormEvent, type ReactNode} from 'react';
+import {LayoutDashboard,Wallet,ArrowLeftRight,ReceiptText,Landmark,Upload,Settings,Search,Plus,Download,RefreshCw,Check,AlertCircle,X,ChevronRight,LogOut,FileText,Coins,MoreHorizontal,ChartNoAxesCombined} from 'lucide-react';
 import Balance from './balance';
+import {OverviewHome,ReportsHome,SpendingHome} from './workspace-home';
+import {taxDate} from '@/lib/money';
+import {accountName} from '@/lib/catalog';
 import {CategoryIcon} from './category-icon';
 import McpSettings from './mcp-settings';
 import {useMarketSync} from '@/lib/market-sync';
@@ -17,23 +20,92 @@ type Data=Awaited<ReturnType<typeof state>>;
 const money=(value:string|number|null|undefined)=>value===null||value===undefined?'—':new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(Number(value));
 const quantity=(value:string)=>new Intl.NumberFormat('en',{maximumFractionDigits:8}).format(Number(value));
 const nice=(s:string)=>s.toLowerCase().replace(/_/g,' ').replace(/^./,s=>s.toUpperCase());
-const navigation=[{id:'overview',label:'Overview',icon:LayoutDashboard},{id:'accounts',label:'Accounts',icon:Wallet},{id:'assets',label:'Portfolio',icon:Wallet},{id:'transactions',label:'Transactions',icon:ArrowLeftRight},{id:'expenses',label:'Spending',icon:ReceiptText},{id:'taxes',label:'Latvian taxes',icon:Landmark},{id:'imports',label:'Statements',icon:Upload},{id:'review',label:'Review',icon:AlertCircle},{id:'settings',label:'Settings',icon:Settings}];
+const navigation = [
+ {id:'overview',label:'Overview',icon:LayoutDashboard},
+ {id:'expenses',label:'Spending',icon:ReceiptText},
+ {id:'accounts',label:'Accounts',icon:Wallet},
+ {id:'transactions',label:'Transactions',icon:ArrowLeftRight},
+ {id:'assets',label:'Portfolio',icon:Coins},
+ {id:'reports',label:'Reports',icon:ChartNoAxesCombined},
+ {id:'taxes',label:'Latvian taxes',icon:Landmark},
+ {id:'imports',label:'Imports',icon:Upload},
+ {id:'review',label:'Needs review',icon:AlertCircle},
+ {id:'settings',label:'Settings',icon:Settings}
+];
+const mobileIds = ['expenses','accounts','assets'];
+const yearViews = ['transactions','reports','taxes','review'];
+const descriptions:Record<string,string> = {
+ accounts:'Balances, statements and account settings.',
+ assets:'Market value, contributions and holding activity.',
+ transactions:'Search transactions and inspect their source records.',
+ reports:'Download spending, cash flow, portfolio and tax reports.',
+ taxes:'Review your figures and prepare Latvian tax exports.',
+ imports:'Upload statements, review what was found and confirm.',
+ review:'Resolve incomplete records and document your decisions.'
+};
+function workspaceView() {
+ const view=location.hash.slice(1);
+ if(navigation.some(item=>item.id===view))return view;
+ const preferred=localStorage.getItem('korss-start');
+ if(preferred==='expenses'||preferred==='overview')return preferred;
+ return matchMedia('(max-width: 850px)').matches?'expenses':'overview';
+}
+function WorkspaceDialog({label,children,close,kind}:{label:string;children:ReactNode;close:()=>void;kind:string}) {
+ const ref=useRef<HTMLDialogElement>(null);
+ useEffect(()=>{
+  const dialog=ref.current;
+  const trigger=document.activeElement instanceof HTMLElement?document.activeElement:null;
+  dialog?.showModal();
+  return ()=>{dialog?.close();if(trigger?.isConnected)trigger.focus();};
+ },[]);
+ return <dialog ref={ref} className={'workspace-dialog '+kind} aria-label={label}
+  onCancel={event=>{event.preventDefault();close();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
+  <section className="dialog-content">
+   <button type="button" className="close" aria-label="Close" onClick={close}><X size={20}/></button>
+   {children}
+  </section>
+ </dialog>;
+}
 function Stat({label,value,detail,accent=false}:{label:string;value:string;detail:string;accent?:boolean}){return <div className={'stat '+(accent?'accent':'')}><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>;}
 function Empty({children}:{children:ReactNode}){return <div className="empty"><FileText size={28}/><p>{children}</p></div>;}
 export default function Workspace({vault}:{vault:ClientVault}){
  const api=workspaceActions(vault);
- const [tab,setTab]=useState('overview'),[year,setYear]=useState(new Date().getFullYear()),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(0),[menu,setMenu]=useState(false);
+ const today=taxDate(new Date().toISOString());
+ const [period,setPeriod]=useState(today.slice(0,7));
+ const [spendingAccount,setSpendingAccount]=useState('');
+ const [startPage,setStartPage]=useState('');
+ const [tab,setTab]=useState('overview'),[year,setYear]=useState(Number(today.slice(0,4))),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(0),[menu,setMenu]=useState(false);
  const dark=data?.theme==='dark';
+ const dataYear=tab==='expenses'?Number(period.slice(0,4)):yearViews.includes(tab)?year:Number(today.slice(0,4));
+ const [transactionAccount,setTransactionAccount]=useState('');
+ const [transactionSort,setTransactionSort]=useState<'newest'|'oldest'|'amount'>('newest');
+ const [taxSection,setTaxSection]=useState('readiness');
+ const [importAccount,setImportAccount]=useState('');
+ const [uploadErrors,setUploadErrors]=useState<string[]>([]);
  const [portfolioAccount,setPortfolioAccount]=useState('');
  const [portfolioRange,setPortfolioRange]=useState<number|'all'>(90);
  const visibleHoldings=data?.holdings.filter(h=>!portfolioAccount||h.account===portfolioAccount)||[];
  const [entryCategory,setEntryCategory]=useState('');
  const [entryAccount,setEntryAccount]=useState('');
  const [modal,setModal]=useState<{type:string;id:string}|null>(null),[preview,setPreview]=useState<{id:string;filename:string;preview:Record<string,unknown>;status:string}[]>([]),[scope,setScope]=useState('main'),[quarter,setQuarter]=useState('');
- const load=async()=>setData(await vault.read(workspace=>state(workspace,year)));
+ const load=async()=>setData(await vault.read(workspace=>state(workspace,dataYear)));
  const marketStatus=useMarketSync(vault,data,tab==='assets'||tab==='overview',load,tab==='assets'&&portfolioRange==='all');
- useEffect(()=>{setBusy(true);load().catch(e=>setError(e.message)).finally(()=>setBusy(false));},[year]);
- useEffect(()=>{setPage(0);setSearch('');},[tab]);
+ useEffect(()=>{
+  const restore=()=>{setTab(workspaceView());setMenu(false);setModal(null);};
+  restore();
+  setStartPage(localStorage.getItem('korss-start')??'');
+  window.addEventListener('popstate',restore);
+  window.addEventListener('hashchange',restore);
+  return ()=>{window.removeEventListener('popstate',restore);window.removeEventListener('hashchange',restore);};
+ },[]);
+ useEffect(()=>{
+  let active=true;
+  setBusy(true);
+  vault.read(workspace=>state(workspace,dataYear)).then(next=>{if(active)setData(next);})
+   .catch(error=>{if(active)setError(error.message);}).finally(()=>{if(active)setBusy(false);});
+  return ()=>{active=false;};
+ },[vault,dataYear]);
+ useEffect(()=>{setPage(0);},[year,transactionAccount,transactionSort]);
  async function action(work:()=>Promise<unknown>,success='Saved'){
   setBusy(true);setError('');setMessage('');
   try{
@@ -55,12 +127,32 @@ export default function Workspace({vault}:{vault:ClientVault}){
   catch{return {...result,fxUnavailable:true};}
   return result;
  }
- const events=useMemo(()=>data?.events.filter(e=>e.date.startsWith(String(year))&&`${e.description} ${e.symbol} ${e.kind} ${e.account}`.toLowerCase().includes(search.toLowerCase()))||[],[data,year,search]);
- const navTo=(id:string)=>{setTab(id);setMenu(false);};
- async function upload(files:FileList|null){
-  if(!files)return;
+ const events=useMemo(()=>data?.events.filter(e=>e.date.startsWith(String(year))&&(!transactionAccount||e.account===transactionAccount)&&
+  `${e.description} ${e.symbol} ${e.kind} ${e.account}`.toLowerCase().includes(search.trim().toLowerCase())).sort((a,b)=>
+   transactionSort==='amount'?Math.abs(Number(b.valueEur??0))-Math.abs(Number(a.valueEur??0)):
+   transactionSort==='oldest'?a.date.localeCompare(b.date):b.date.localeCompare(a.date))||[],[data,year,search,transactionAccount,transactionSort]);
+ const navTo=(id:string)=>{
+  if(tab!==id||location.hash!=='#'+id)history.pushState(null,'','#'+id);
+  setTab(id);setMenu(false);setModal(null);
+ };
+ const navigateLink=(event:MouseEvent<HTMLAnchorElement>,id:string)=>{
+  if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();navTo(id);
+ };
+ const entry=(kind:string,account='',category='')=>{
+  setEntryAccount(account);setEntryCategory(category);setModal({type:'daily',id:kind});
+ };
+ const openEvent=(id:string)=>setModal({type:'event',id});
+ const activeNav=navigation.find(item=>item.id===tab);
+ const navItem=(item:typeof navigation[number])=><a key={item.id} href={'#'+item.id} onClick={event=>navigateLink(event,item.id)}
+  aria-current={tab===item.id?'page':undefined}><item.icon size={19} aria-hidden="true"/><span>{item.label}</span>
+  {item.id==='review'&&!!data?.groups.length&&<b>{data.groups.length}</b>}</a>;
+ async function upload(files:File[]){
+  if(!files.length)return;
+  setUploadErrors([]);
   if(files.length>30){setError('Choose up to 30 statements at a time.');return;}
-  if(!/^[a-zA-Z0-9_-]{1,40}$/.test(scope)){setError('Use up to 40 letters, numbers, underscores or hyphens in the account label.');return;}
+  const accountScope=importAccount||scope.trim();
+  if(!/^[a-zA-Z0-9_-]{1,40}$/.test(accountScope)){setError('Use up to 40 letters, numbers, underscores or hyphens in the account label.');return;}
   setBusy(true);setError('');setMessage('');
   const errors:string[]=[];
   try {
@@ -70,17 +162,17 @@ export default function Workspace({vault}:{vault:ClientVault}){
      try{
       if(file.size>15*1024*1024)throw Error('Maximum upload size is 15 MB.');
       const bytes=new Uint8Array(await file.arrayBuffer());
-      const value=previewImport(workspace,file.name,bytes,scope,found.map(item=>item.id));
+      const value=previewImport(workspace,file.name,bytes,accountScope,found.map(item=>item.id));
       if(!found.some(item=>item.id===value.id))found.push({...value,filename:file.name});
      }catch(error){errors.push(file.name+': '+(error as Error).message);}
     }
     return found;
    });
-   setPreview(results);
+   setPreview(previous=>[...previous.filter(item=>!results.some(result=>result.id===item.id)),...results]);
    const count=results.filter(item=>item.status==='preview').length;
    if(count)setMessage(count===1?'1 statement ready to confirm':`${count} statements ready to confirm`);
    await load();
-   if(errors.length)setError(errors.join(' · '));
+   setUploadErrors(errors);
   }catch(error){setError((error as Error).message);}
   finally{setBusy(false);}
  }
@@ -94,32 +186,135 @@ export default function Workspace({vault}:{vault:ClientVault}){
   }catch(error){setError((error as Error).message);}
  }
  const modalEvent=modal&&data?.events.find(e=>e.id===modal.id);
- return <div className="app-shell" data-theme={dark?"dark":"light"}><aside className={menu?'open':''}><a className="brand" href="/" onClick={event=>{event.preventDefault();navTo('overview');}}>◈ <span>Korss Ledger</span></a><span className="workspace-label">PERSONAL WORKSPACE</span><nav>{navigation.map(item=><button key={item.id} onClick={()=>navTo(item.id)} className={tab===item.id?'active':''}><item.icon size={19}/>{item.label}{item.id==='review'&&!!data?.groups.length&&<b>{data.groups.length}</b>}</button>)}</nav><div className="sidebar-bottom"><span className="country">LV</span><div>Latvia<small>EUR · Europe/Riga</small></div></div><button className="signout" onClick={()=>void vault.signOut().catch(()=>undefined)}><LogOut size={15}/>Sign out</button></aside>
- <div className="main"><header><button className="mobile-toggle" aria-label="Open menu" onClick={()=>setMenu(!menu)}><Menu/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{navigation.find(n=>n.id===tab)?.label}</strong></div><div className="header-actions"><button aria-label="Switch color theme" disabled={busy||!data} onClick={()=>void action(()=>vault.update(workspace=>{workspace.theme=dark?"light":"dark";}))}>{dark?"Light":"Dark"} mode</button><select aria-label="Tax year" value={year} onChange={e=>setYear(Number(e.target.value))}>{[...new Set([...(data?.years||[]),new Date().getFullYear()])].sort((a,b)=>b-a).map(y=><option key={y}>{y}</option>)}</select><button className="avatar" onClick={()=>navTo('settings')} aria-label="Profile">L</button></div></header>
- <main>{error&&<div role="alert" className="notice error"><AlertCircle size={18}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss"><X size={15}/></button></div>}{message&&<div role="status" className="notice success"><Check size={18}/>{message}<button onClick={()=>setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
- <div className="page-heading"><div><span className="eyebrow">{tab==='overview'?'PORTFOLIO':tab==='taxes'?'LATVIA · TAX YEAR '+year:'PERSONAL LEDGER'}</span><h1>{tab==='overview'?'Balance':navigation.find(n=>n.id===tab)?.label}</h1><p>{tab==='overview'?'Holdings across your accounts':tab==='accounts'?'Manage account names and colors.':tab==='assets'?'Holdings across all imported history. Market values show their source and date.':tab==='taxes'?'Trace every gain to a transaction, cost basis and exchange rate.':tab==='imports'?'Upload original statements. Preview, reconcile and keep the source.':tab==='expenses'?'Understand where your money goes, one category at a time.':tab==='review'?'Resolve incomplete records and document your tax decisions.':tab==='settings'?'Account rules, identification and the assumptions behind your calculations.':'Search your financial activity and inspect the underlying records.'}</p></div><button onClick={()=>(setEntryCategory(''),setEntryAccount(''),setModal({type:tab==='assets'?'manual':'daily',id:tab==='assets'?'':'Expense'}))}>Add entry</button><button className="primary" disabled={busy} onClick={()=>navTo('imports')}><Plus size={17}/>Import statements</button></div>
- {!data?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
- {tab==='overview'&&<Balance key={data.year} editBalance={account=>setModal({type:'cash-balance',id:account})} entry={(kind,a,category)=>{setEntryAccount(a);setEntryCategory(category||'');setModal({type:'daily',id:kind});}} data={data} navigate={navTo} openEvent={id=>setModal({type:'event',id})}/>}
+ return <div className="app-shell" data-theme={dark?'dark':'light'}>
+  <a className="skip-link" href="#workspace-main" onClick={event=>{event.preventDefault();document.getElementById('workspace-main')?.focus();}}>Skip to content</a>
+  <aside className="workspace-sidebar"><a className="brand" href="#overview" onClick={event=>navigateLink(event,'overview')}><span className="brand-mark" aria-hidden="true"/>Korss Ledger</a>
+   <nav aria-label="Workspace">{navigation.slice(0,5).map(navItem)}<hr/>{navigation.slice(5,7).map(navItem)}<hr/>{navigation.slice(7).map(navItem)}</nav>
+   <div className="sidebar-bottom"><span className="country">LV</span><div>Latvia<small>EUR · Europe/Riga</small></div></div>
+   <button className="signout" onClick={()=>void vault.signOut().catch(()=>undefined)}><LogOut size={15}/>Sign out</button>
+  </aside>
+  <div className="main">
+   <header className="workspace-header"><a className="mobile-brand" href="#overview" onClick={event=>navigateLink(event,'overview')}><span className="brand-mark" aria-hidden="true"/>Korss Ledger</a>
+    <div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{activeNav?.label}</strong></div>
+    <div className="header-actions"><a className="header-settings" href="#settings" onClick={event=>navigateLink(event,'settings')} aria-label="Settings"><Settings size={19}/></a></div>
+   </header>
+   <main id="workspace-main" tabIndex={-1}>
+   {error&&!modal&&<div role="alert" className="notice error"><AlertCircle size={18}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss"><X size={15}/></button></div>}
+   {message&&<div role="status" className="notice success"><Check size={18}/>{message}<button onClick={()=>setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
+   <div className="page-heading workspace-heading">
+    <div><h1>{activeNav?.label}</h1>{descriptions[tab]&&<p>{descriptions[tab]}</p>}</div>
+    {yearViews.includes(tab)&&<label className="period-control">{tab==='taxes'?'Tax year':'Year'}<select value={year} onChange={event=>setYear(Number(event.target.value))}>
+     {[...new Set([...(data?.years||[]),year,Number(today.slice(0,4))])].sort((a,b)=>b-a).map(value=><option key={value}>{value}</option>)}
+    </select></label>}
+    {tab==='overview'&&<div className="heading-actions"><button onClick={()=>entry('Expense')} disabled={!data}>Add expense</button><button className="primary" onClick={()=>navTo('imports')}>Import statements</button></div>}
+    {tab==='assets'&&<button className="primary" onClick={()=>setModal({type:'manual',id:''})}>Add holding</button>}
+    {tab==='transactions'&&<button className="primary" onClick={()=>entry('Expense')} disabled={!data}>Add entry</button>}
+   </div>
+   {!data||data.year!==dataYear?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
+   {tab==='overview'&&<>
+    <OverviewHome data={data} today={today} navigate={navTo}/>
+    <details className="panel overview-details"><summary>Account balances and cash-flow detail</summary>
+     <Balance detailOnly key={data.year} editBalance={account=>setModal({type:'cash-balance',id:account})} entry={entry}
+      data={data} navigate={navTo} openEvent={openEvent}/>
+    </details>
+   </>}
+   {tab==='expenses'&&<SpendingHome data={data} period={period} setPeriod={setPeriod} account={spendingAccount} setAccount={setSpendingAccount} openEvent={openEvent} entry={entry}
+    changeCategory={(eventId,category)=>void action(()=>api('category',{eventId,category}),'Category updated')}/>}
+   {tab==='reports'&&<ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/>}
  {tab==='accounts'&&<Accounts data={data} openImports={()=>navTo('imports')} save={(path,body)=>action(()=>api(path,body))}/>}
- {tab==='assets'&&<>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} range={portfolioRange} setRange={setPortfolioRange} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2><span>{visibleHoldings.length} current holdings</span></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} onEdit={id=>setModal({type:'asset',id})}/></section></>}
- {tab==='transactions'&&<><div className="toolbar"><label className="search"><Search size={17}/><input aria-label="Search transactions" placeholder="Search asset, merchant or transaction…" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label><span>{events.length} transactions</span></div><section className="panel table-wrap"><table><thead><tr><th>Date</th><th>Transaction</th><th>Asset</th><th>Quantity</th><th>Amount</th><th>Review</th></tr></thead><tbody>{events.slice(page*50,page*50+50).map(e=><tr key={e.id} onClick={()=>setModal({type:'event',id:e.id})} className="clickable"><td>{e.date.slice(0,10)}</td><td><strong>{e.description}</strong><small>{nice(e.kind)} · {e.account}</small></td><td>{e.symbol}</td><td>{quantity(e.quantity)}</td><td>{e.valueEur!==null?money(e.valueEur):e.currency+' '+quantity(e.gross)}</td><td>{e.warnings.length?<span className="badge amber">Review</span>:<span className="badge">Recorded</span>}</td></tr>)}</tbody></table>{!events.length&&<Empty>No matching transactions. Import a statement or choose another year.</Empty>}<div className="pagination"><button disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page+1} of {Math.max(1,Math.ceil(events.length/50))}</span><button disabled={(page+1)*50>=events.length} onClick={()=>setPage(page+1)}>Next</button></div></section></>}
- {tab==='expenses'&&<section className="panel"><div className="panel-title"><h2 className="category-label"><CategoryIcon category="Investments"/>Investment funding</h2><strong>{money(data.investmentFunding.total)}</strong></div>
+ {tab==='assets'&&<>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2><span>{visibleHoldings.length} current holdings</span></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} onEdit={id=>setModal({type:'asset',id})}/></section></>}
+ {tab==='transactions'&&<><div className="toolbar"><label className="search"><Search size={17}/><input aria-label="Search transactions" placeholder="Search asset, merchant or transaction…" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label><select aria-label="Transaction account" value={transactionAccount} onChange={event=>setTransactionAccount(event.target.value)}>
+ <option value="">All accounts</option>{data.accounts.map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}</select>
+ <select aria-label="Sort transactions" value={transactionSort} onChange={event=>setTransactionSort(event.target.value as typeof transactionSort)}>
+ <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount">Largest amount</option></select>
+ <span>{events.length} transactions</span></div><section className="panel table-wrap"><table className="responsive-records"><thead><tr><th>Date</th><th>Transaction</th><th>Asset</th><th>Quantity</th><th>Amount</th><th>Review</th></tr></thead><tbody>{events.slice(page*50,page*50+50).map(e=><tr key={e.id}><td data-label="Date">{taxDate(e.date)}</td><td data-label="Transaction"><button className="table-link" onClick={()=>openEvent(e.id)}>{e.description}</button><small>{nice(e.kind)} · {e.account}</small></td><td data-label="Asset">{e.symbol}</td><td data-label="Quantity">{quantity(e.quantity)}</td><td data-label="Amount">{e.valueEur!==null?money(e.valueEur):e.currency+' '+quantity(e.gross)}</td><td data-label="Status">{e.warnings.length?<span className="badge amber">Review</span>:<span className="badge">Recorded</span>}</td></tr>)}</tbody></table>{!events.length&&<Empty>No matching transactions. Import a statement or choose another year.</Empty>}<div className="pagination"><button disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page+1} of {Math.max(1,Math.ceil(events.length/50))}</span><button disabled={(page+1)*50>=events.length} onClick={()=>setPage(page+1)}>Next</button></div></section></>}
+ {tab==='reports'&&<section className="panel"><div className="panel-title"><h2 className="category-label"><CategoryIcon category="Investments"/>Investment funding</h2><strong>{money(data.investmentFunding.total)}</strong></div>
  <p>Cash sent to investment accounts during {year}, grouped by the account it came from. Matched deposits and transfers count once.</p>
  {data.investmentFunding.sources.length>0?<table><thead><tr><th>Source account</th><th>Transfers</th><th>Amount sent</th></tr></thead>
  <tbody>{data.investmentFunding.sources.map(s=><tr key={s.account??'unknown-source'}><td>{s.account?(data.accounts.find(a=>a.account===s.account)?.displayName||s.account):'Source not identified'}</td><td>{s.count}</td><td>{money(s.total)}</td></tr>)}</tbody></table>:<p>No investment funding recorded for this year.</p>}
  {data.investmentFunding.missingFx>0&&<p>{data.investmentFunding.missingFx} deposits or transfers still need exchange rates.</p>}</section>}
- {tab==='expenses'&&<><div className="stats"><Stat label="Net spending" value={money(data.expenses.total)} detail="Purchases less refunds" accent/><Stat label="Transactions" value={String(data.expenses.rows.length)} detail="Transfers and investments are excluded"/><Stat label="Monthly average" value={money(Number(data.expenses.total)/12)} detail="Across the selected calendar year"/></div><div className="category-cards">{data.expenses.categories.filter(c=>Number(c.total)!==0).map(c=><div key={c.name}><span className="category-label"><CategoryIcon category={c.name}/>{c.name}</span><strong>{money(c.total)}</strong><div><i style={{width:Math.min(100,Number(c.total)/Math.max(1,Number(data.expenses.total))*100)+'%'}}/></div></div>)}</div><div className="toolbar"><span>Choose a category to correct a transaction. Add merchant rules in Settings.</span><button onClick={()=>download('export/expenses')}><Download size={16}/>Export CSV</button></div><section className="panel table-wrap"><table><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Amount</th></tr></thead><tbody>{data.expenses.rows.map(r=><tr key={r.eventId}><td>{r.date}</td><td>{r.description}</td><td><span className="category-label"><CategoryIcon category={r.category}/><select aria-label={'Category for '+r.description} value={r.category} onChange={e=>action(()=>api('category',{eventId:r.eventId,category:e.target.value}))}>{data.spendingCategories.map(c=><option key={c}>{c}</option>)}</select></span></td><td>{r.missingFx?'FX needed':money(r.amount)}</td></tr>)}</tbody></table>{!data.expenses.rows.length&&<Empty>Import a Crypto.com card statement to track spending.</Empty>}</section></>}
- {tab==='expenses'&&<section className="panel table-wrap"><div className="panel-title"><h2>Income by category</h2><strong>{money(data.income.total)}</strong></div>
+ {tab==='reports'&&<details className="panel table-wrap"><summary>Annual spending detail</summary><div className="stats"><Stat label="Net spending" value={money(data.expenses.total)} detail="Purchases less refunds" accent/><Stat label="Transactions" value={String(data.expenses.rows.length)} detail="Transfers and investments are excluded"/><Stat label="Monthly average" value={money(Number(data.expenses.total)/12)} detail="Across the selected calendar year"/></div><div className="category-cards">{data.expenses.categories.filter(c=>Number(c.total)!==0).map(c=><div key={c.name}><span className="category-label"><CategoryIcon category={c.name}/>{c.name}</span><strong>{money(c.total)}</strong><div><i style={{width:Math.min(100,Number(c.total)/Math.max(1,Number(data.expenses.total))*100)+'%'}}/></div></div>)}</div><div className="toolbar"><span>Choose a category to correct a transaction. Add merchant rules in Settings.</span><button onClick={()=>download('export/expenses')}><Download size={16}/>Export CSV</button></div><section className="panel table-wrap"><table><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Amount</th></tr></thead><tbody>{data.expenses.rows.map(r=><tr key={r.eventId}><td>{r.date}</td><td>{r.description}</td><td><span className="category-label"><CategoryIcon category={r.category}/><select aria-label={'Category for '+r.description} value={r.category} onChange={e=>action(()=>api('category',{eventId:r.eventId,category:e.target.value}))}>{data.spendingCategories.map(c=><option key={c}>{c}</option>)}</select></span></td><td>{r.missingFx?'FX needed':money(r.amount)}</td></tr>)}</tbody></table>{!data.expenses.rows.length&&<Empty>Add an expense or import a statement to track spending.</Empty>}</section></details>}
+ {tab==='reports'&&<section className="panel table-wrap"><div className="panel-title"><h2>Income by category</h2><strong>{money(data.income.total)}</strong></div>
  <div className="category-cards">{data.income.categories.map(c=><div key={c.name}><span className="category-label"><CategoryIcon category={c.name}/>{c.name}</span><strong>{money(c.total)}</strong></div>)}</div>
  <details><summary>Income transactions</summary><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Amount</th></tr></thead><tbody>
  {data.income.rows.map(r=><tr key={r.eventId}><td>{r.date}</td><td>{r.description}</td><td><span className="category-label"><CategoryIcon category={r.category}/><select aria-label={'Income category for '+r.description} value={r.category} onChange={e=>void action(()=>api('category',{eventId:r.eventId,category:e.target.value}))}>{data.incomeCategories.map(c=><option key={c}>{c}</option>)}</select></span></td><td>{r.missingFx?'FX needed':money(r.amount)}</td></tr>)}</tbody></table></details></section>}
- {tab==='taxes'&&<><div className="stats"><Stat label="Share gains / losses" value={money(data.tax.stockGain)} detail="Gross sales less attributable acquisition cost"/><Stat label="Crypto gains / losses" value={money(data.tax.cryptoGain)} detail="Fiat disposals and reviewed payments"/><Stat label="Estimated capital-gains tax" value={data.tax.lines.some(l=>l.warnings.length)?'Pending review':money(data.tax.capitalTax)} detail={`${Number(data.tax.rate)*100}% rate · ${data.tax.method} method`} accent/></div><div className="notice"><AlertCircle size={18}/><span>Estimates reflect resolved records and currently available FX. {new Set(data.tax.warnings.map(item=>item.eventId)).size} records have tax warnings. The high-income 3% surcharge and progressive tax on other income require your complete annual income. Income marked “income” uses the displayed rate as a planning estimate.</span></div><div className="toolbar"><div><button onClick={()=>navTo('review')}>Open review groups</button> <button disabled={busy} onClick={()=>action(()=>api('fx/sync?year='+year,{}),'Historical FX updated')}><RefreshCw size={16}/>Fetch historical FX</button> <button onClick={()=>setModal({type:'fx',id:''})}>Add verified rate</button></div><div><select aria-label="Export period" value={quarter} onChange={e=>setQuarter(e.target.value)}><option value="">Annual DK</option>{[1,2,3,4].map(q=><option value={q} key={q}>Quarter {q}</option>)}</select> <button onClick={()=>download('export/dk')}><Download size={16}/>DK XML draft</button> <button onClick={()=>download('export/tax')}>Workings CSV</button> <button onClick={()=>download('export/evidence')}>Evidence snapshot</button></div></div><section className="panel table-wrap"><div className="panel-title"><h2>Capital gains</h2><span className="badge">DK · {year}</span></div><table><thead><tr><th>Receipt date</th><th>Asset</th><th>Proceeds</th><th>Acquisition cost</th><th>Gain / loss</th><th>Status</th></tr></thead><tbody>{data.tax.lines.map(l=><tr key={l.eventId} className="clickable" onClick={()=>setModal({type:'event',id:l.eventId})}><td>{l.date}</td><td><strong>{l.symbol}</strong><small>{nice(l.type)}</small></td><td>{money(l.proceeds)}</td><td>{money(l.cost)}</td><td className={Number(l.gain)<0?'negative':'positive'}>{money(l.gain)}</td><td><span className={'badge '+(l.warnings.length?'amber':'')}>{l.warnings.length?'Review':'Calculated'}</span></td></tr>)}</tbody></table>{!data.tax.lines.length&&<Empty>No ordinary-account disposals in this year.</Empty>}</section><div className="quarter-grid">{data.tax.quarters.map(q=><div key={q.quarter}><strong>Q{q.quarter}</strong><span>{money(q.gain)} taxable gain</span><small>{q.quarterlyRequired?'Quarterly DK required':'Annual filing threshold applies'}</small></div>)}</div><section className="panel"><div className="panel-title"><div><h2>Dividends, rewards and other income</h2><p>Classification and exemption evidence are saved with each record.</p></div><button onClick={()=>download('export/income')}><Download size={16}/>Income worksheet</button></div><div className="income-summary"><span>{data.tax.income.length} entries</span><span>{money(data.tax.otherIncome)} marked taxable income</span><span>{money(data.tax.otherIncomeEstimate)} planning tax</span></div><div className="compact-list">{data.tax.income.slice(0,50).map(i=><button key={i.eventId} onClick={()=>setModal({type:'event',id:i.eventId})}><span><strong>{i.symbol} · {i.description}</strong><small>{i.date}</small></span><span>{money(i.gross)} <em className={'badge '+(i.state==='unresolved'?'amber':'')}>{nice(i.state)}</em></span></button>)}</div>{data.tax.income.length>50&&<p className="footnote">Showing the first 50. All entries are included in the worksheet and transaction search.</p>}</section>{!!data.tax.accounts.length&&<section className="panel"><h2>Registered investment accounts</h2>{data.tax.accounts.map(a=><p key={a.account}>{a.account} · taxable withdrawals {money(a.income)} · remaining contributions {money(a.remainingContribution)} · {a.valid?'Evidence recorded':'Evidence needed'}</p>)}</section>}<section className="panel"><h2>2026 crypto transition</h2><p>A separate optional declaration concerns eligible crypto held on 31 December 2026, with a 10% levy on the prescribed market value. Its filing window is 1 April–31 May 2027 and payment deadline is 23 July 2027. It is not applied in these ordinary-sale calculations. Eligibility, six-month valuation and the new crypto investment-account rules require separate assessment.</p><a href="https://www.vid.gov.lv/lv/media/36009/download" target="_blank" rel="noreferrer">Read VID transition guidance</a></section><p className="footnote">DK XML draft targets VID DokDKv6; validate it in EDS before submitting. Annual-return income is exported as a review worksheet. Check statutory deadlines and holiday adjustments in EDS. Filing remains under your control.</p></>}
- {tab==='imports'&&<><section className="upload-zone"><div className="upload-icon"><Upload/></div><h2>Import statements</h2><p>Swedbank, Revolut, Crypto.com, Ledger Wallet and holdings CSV · Bank CAMT.053 XML · VID EDS XML</p><details><summary>Bank CSV format</summary><p>Upload the original Swedbank CSV as exported. For generic bank CSV, use Date, Description, Amount and Currency columns. Negative amounts are debits. Add Account, Reference and Kind columns when available. Kind accepts expense, income, transfer or refund.</p></details><details><summary>Holdings CSV format</summary><p>Use Snapshot Date, Account, Asset Class, Instrument, Name, Quantity, Unit Price and Currency. Enter the full quantity for each instrument on that date.</p></details><label className="scope">Account label<input value={scope} onChange={e=>setScope(e.target.value)} pattern="[a-zA-Z0-9_-]+" placeholder="main"/></label><label className="primary file-button">Choose files<input type="file" accept=".csv,.xml,.png,.jpg,.jpeg" multiple disabled={busy} onChange={e=>upload(e.target.files)}/></label><small>Keep original Crypto.com filenames. Maximum 15 MB per file. Use the same label for overlapping exports from the same account.</small></section>{!!preview.length&&<section className="panel"><div className="panel-title"><h2>Review import</h2><button className="primary" disabled={busy||preview.every(p=>p.status==='committed')} onClick={()=>action(()=>confirmImports(preview.filter(p=>p.status!=='committed').map(p=>p.id)),'Statements imported')}>Confirm import</button></div>{preview.map(p=><div className="preview-row" key={p.id}><strong>{p.filename}</strong><span>{p.status==='committed'?'Already imported':p.preview.format==='eds-accounts'?`${Array.isArray(p.preview.accounts)?p.preview.accounts.length:0} VID account records`:`${String(p.preview.added??0)} new transactions · ${String(p.preview.duplicates??0)} duplicates skipped`}</span><small>{((p.preview.detected as {accounts?:string[]})?.accounts||[]).join(', ')} · {((p.preview.detected as {assets?:string[]})?.assets||[]).length} instruments detected</small><details><summary>Preview details</summary><pre>{JSON.stringify(p.preview,null,2)}</pre></details></div>)}</section>}<section className="panel"><div className="panel-title"><h2>Statement history</h2><span>{data.statistics.rawRows} unique source rows</span></div><div className="compact-list">{data.imports.map(i=><div className="import-row" key={i.id}><FileText size={22}/><div><strong>{i.filename}</strong><small>{i.format} · {i.scope} · {i.rowCount} rows · {i.status}</small></div>{i.status==='preview'&&<button disabled={busy} onClick={()=>action(()=>confirmImports([i.id]),'Imported')}>Confirm</button>}<button className="danger-text" onClick={()=>{if(confirm('Remove this statement and rebuild from the remaining imports?'))action(()=>api('imports/'+i.id,undefined,'DELETE'),'Statement removed');}}>Remove</button></div>)}</div>{!data.imports.length&&<Empty>Your imported statements will appear here.</Empty>}</section></>}
- {tab==='review'&&<ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>}
- {tab==='settings'&&<><McpSettings vault={vault} onDisconnect={()=>void load().catch(e=>setError(e.message))}/><section className="panel"><h2>Taxpayer details</h2><p>Used in XML exports and encrypted with the rest of your workspace.</p><form key={data.settings.id} className="form-grid" onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));await action(()=>api('settings',{...f,costMethodSince:Number(f.costMethodSince)}));}}><label>Full name<input name="name" defaultValue={data.settings.name}/></label><label>Personal code (11 digits)<input name="personalCode" pattern="[0-9]{11}" defaultValue={data.settings.personalCode}/></label><label>Email<input name="email" type="email" defaultValue={data.settings.email}/></label><label>Phone<input name="phone" defaultValue={data.settings.phone}/></label><label>Cost method<select name="costMethod" defaultValue={data.settings.costMethod}><option value="FIFO">FIFO</option><option value="AVERAGE">Weighted average</option></select></label><label>Method first used in<input name="costMethodSince" type="number" defaultValue={data.settings.costMethodSince}/></label><div><button className="primary" disabled={busy}>Save taxpayer settings</button></div></form><small>Imported Revolut sale-lot costs take precedence over reconstructed lots. Method changes require review of Latvia’s ten-year consistency rule.</small></section><section className="panel"><h2>Account tax status</h2><p>Ordinary brokerage is the default. Record a VID registration date and evidence to apply investment-account treatment.</p>{[...new Set(data.events.map(e=>e.account))].map(a=><div className="setting-row" key={a}><span>{a}<small>{data.accounts.find(p=>p.account===a)?.regime||'ordinary'}</small></span><button onClick={()=>setModal({type:'account',id:a})}>Configure</button></div>)}</section><CategorySettings data={data} save={(path,body)=>action(()=>api(path,body))} remove={id=>action(()=>api('categories/rule/'+id,undefined,'DELETE'),'Rule removed')}/><section className="panel"><h2>Market data</h2><p>Portfolio uses dated prices from your trades when available. You can enter a newer EUR valuation. Historical FX uses a public rate table and keeps your transaction dates and currencies in the browser.</p></section></>}
+ {tab==='taxes'&&<>
+ <nav className="tax-navigation" aria-label="Tax sections">{[['readiness','Readiness'],['capital','Capital gains'],['income','Income'],['exports','Exports']].map(([id,label])=>
+  <button key={id} aria-pressed={taxSection===id} onClick={()=>setTaxSection(id)}>{label}</button>)}</nav>
+ {taxSection==='readiness'&&<><div className="stats"><Stat label="Share gains / losses" value={money(data.tax.stockGain)} detail="Gross sales less attributable acquisition cost"/><Stat label="Crypto gains / losses" value={money(data.tax.cryptoGain)} detail="Fiat disposals and reviewed payments"/><Stat label="Estimated capital-gains tax" value={data.tax.lines.some(l=>l.warnings.length)?'Pending review':money(data.tax.capitalTax)} detail={`${Number(data.tax.rate)*100}% rate · ${data.tax.method} method`} accent/></div><div className="notice"><AlertCircle size={18}/><span>Estimates reflect resolved records and currently available FX. {new Set(data.tax.warnings.map(item=>item.eventId)).size} records have tax warnings. The high-income 3% surcharge and progressive tax on other income require your complete annual income. Income marked “income” uses the displayed rate as a planning estimate.</span></div><div className="toolbar"><div><button onClick={()=>navTo('review')}>Open review groups</button> <button disabled={busy} onClick={()=>action(()=>api('fx/sync?year='+year,{}),'Historical FX updated')}><RefreshCw size={16}/>Fetch historical FX</button> <button onClick={()=>setModal({type:'fx',id:''})}>Add verified rate</button></div></div></>}
+ {taxSection==='exports'&&<section className="panel"><h2>Tax exports</h2><p>Drafts and supporting evidence for {year}.</p><div className="toolbar"><div><select aria-label="Export period" value={quarter} onChange={e=>setQuarter(e.target.value)}><option value="">Annual DK</option>{[1,2,3,4].map(q=><option value={q} key={q}>Quarter {q}</option>)}</select> <button onClick={()=>download('export/dk')}><Download size={16}/>DK XML draft</button> <button onClick={()=>download('export/tax')}>Workings CSV</button> <button onClick={()=>download('export/evidence')}>Evidence snapshot</button> <button onClick={()=>download('export/income')}>Income worksheet</button></div></div>
+ <p>Validate the DK XML draft in VID EDS before submitting. Retain the source statements with the evidence snapshot.</p></section>}
+ {taxSection==='capital'&&<><section className="panel table-wrap"><div className="panel-title"><h2>Capital gains</h2><span className="badge">DK · {year}</span></div><table><thead><tr><th>Receipt date</th><th>Asset</th><th>Proceeds</th><th>Acquisition cost</th><th>Gain / loss</th><th>Status</th></tr></thead><tbody>{data.tax.lines.map(l=><tr key={l.eventId}><td>{l.date}</td><td><button className="table-link" onClick={()=>openEvent(l.eventId)}>{l.symbol}</button><small>{nice(l.type)}</small></td><td>{money(l.proceeds)}</td><td>{money(l.cost)}</td><td className={Number(l.gain)<0?'negative':'positive'}>{money(l.gain)}</td><td><span className={'badge '+(l.warnings.length?'amber':'')}>{l.warnings.length?'Review':'Calculated'}</span></td></tr>)}</tbody></table>{!data.tax.lines.length&&<Empty>No ordinary-account disposals in this year.</Empty>}</section><div className="quarter-grid">{data.tax.quarters.map(q=><div key={q.quarter}><strong>Q{q.quarter}</strong><span>{money(q.gain)} taxable gain</span><small>{q.quarterlyRequired?'Quarterly DK required':'Annual filing threshold applies'}</small></div>)}</div></>}
+ {taxSection==='income'&&<section className="panel"><div className="panel-title"><div><h2>Dividends, rewards and other income</h2><p>Classification and exemption evidence are saved with each record.</p></div><button onClick={()=>download('export/income')}><Download size={16}/>Income worksheet</button></div><div className="income-summary"><span>{data.tax.income.length} entries</span><span>{money(data.tax.otherIncome)} marked taxable income</span><span>{money(data.tax.otherIncomeEstimate)} planning tax</span></div><div className="compact-list">{data.tax.income.slice(0,50).map(i=><button key={i.eventId} onClick={()=>setModal({type:'event',id:i.eventId})}><span><strong>{i.symbol} · {i.description}</strong><small>{i.date}</small></span><span>{money(i.gross)} <em className={'badge '+(i.state==='unresolved'?'amber':'')}>{nice(i.state)}</em></span></button>)}</div>{data.tax.income.length>50&&<p className="footnote">Showing the first 50. All entries are included in the worksheet and transaction search.</p>}</section>}
+ {taxSection==='readiness'&&<>{!!data.tax.accounts.length&&<section className="panel"><h2>Registered investment accounts</h2>{data.tax.accounts.map(a=><p key={a.account}>{a.account} · taxable withdrawals {money(a.income)} · remaining contributions {money(a.remainingContribution)} · {a.valid?'Evidence recorded':'Evidence needed'}</p>)}</section>}<section className="panel"><h2>2026 crypto transition</h2><p>A separate optional declaration concerns eligible crypto held on 31 December 2026, with a 10% levy on the prescribed market value. Its filing window is 1 April–31 May 2027 and payment deadline is 23 July 2027. It is not applied in these ordinary-sale calculations. Eligibility, six-month valuation and the new crypto investment-account rules require separate assessment.</p><a href="https://www.vid.gov.lv/lv/media/36009/download" target="_blank" rel="noreferrer">Read VID transition guidance</a></section><p className="footnote">DK XML draft targets VID DokDKv6; validate it in EDS before submitting. Annual-return income is exported as a review worksheet. Check statutory deadlines and holiday adjustments in EDS. Filing remains under your control.</p></>}</>}
+ {tab==='imports'&&<>
+  <section className="upload-zone">
+   <div className="upload-icon"><Upload aria-hidden="true"/></div><h2>Upload statements</h2>
+   <p>Swedbank, Revolut, Crypto.com, Ledger Wallet and holdings CSV, bank CAMT.053 XML, and VID EDS XML.</p>
+   <div className="section-controls">
+    <label>Statement account<select value={importAccount} onChange={event=>setImportAccount(event.target.value)}>
+     <option value="">Use an account label</option>
+     {[...new Set(data.imports.map(item=>item.scope))].sort().map(label=>{
+      const matches=data.accounts.filter(item=>item.account.endsWith(':'+label)||item.account===label||item.account.includes(':'+label+':'));
+      return <option key={label} value={label}>{matches.map(item=>item.displayName||item.account).join(', ')||label}</option>;
+     })}
+    </select></label>
+    {!importAccount&&<label>Account label<input value={scope} onChange={event=>setScope(event.target.value)} pattern="[a-zA-Z0-9_-]+" placeholder="main"/></label>}
+   </div>
+   <label className="primary file-button">Choose files<input type="file" accept=".csv,.xml,.png,.jpg,.jpeg" multiple disabled={busy} onChange={event=>{
+    const files=Array.from(event.currentTarget.files??[]);event.currentTarget.value='';void upload(files);
+   }}/></label>
+   <small>Use the same account label for repeat exports and keep original Crypto.com filenames. Maximum 15 MB per file.</small>
+   <details><summary>Supported file formats</summary><p>Upload original provider exports. Generic bank CSV requires Date, Description, Amount and Currency. Negative amounts are debits. Add Account, Reference and Kind where available.</p></details>
+  </section>
+  {uploadErrors.length>0&&<section className="panel" role="alert"><h2>Files that need attention</h2><ul>{uploadErrors.map(item=><li key={item}>{item}</li>)}</ul><p>Fix the listed files and upload them again. You can confirm the files that were recognized.</p></section>}
+  {preview.length>0&&<section className="panel">
+   <div className="panel-title"><h2>Review import</h2><button className="primary" disabled={busy||preview.every(item=>item.status==='committed')}
+    onClick={()=>void action(()=>confirmImports(preview.filter(item=>item.status!=='committed').map(item=>item.id)),'Statements imported')}>Confirm import</button></div>
+   {preview.map(item=>{
+    const detected=item.preview.detected as {accounts?:string[];assets?:string[]}|undefined;
+    const warnings=Array.isArray(item.preview.warnings)?item.preview.warnings as string[]:[];
+    return <article className="import-preview" key={item.id}>
+     <h3>{item.filename}</h3>
+     {item.status==='committed'?<p>Already imported</p>:item.preview.format==='eds-accounts'?
+      <p>{Array.isArray(item.preview.accounts)?item.preview.accounts.length:0} VID account records found</p>:
+      <dl><dt>New transactions</dt><dd>{String(item.preview.added??0)}</dd>
+       <dt>Duplicates skipped</dt><dd>{String(item.preview.duplicates??0)}</dd>
+       <dt>Accounts found</dt><dd>{detected?.accounts?.join(', ')||'None listed'}</dd>
+       <dt>Instruments found</dt><dd>{detected?.assets?.length??0}</dd></dl>}
+     {warnings.length>0&&<ul>{warnings.map((warning,index)=><li key={index}>{warning}</li>)}</ul>}
+     <details><summary>Technical details</summary><pre>{JSON.stringify(item.preview,null,2)}</pre></details>
+    </article>;
+   })}
+  </section>}
+  <section className="panel"><div className="panel-title"><h2>Statement history</h2><span>{data.statistics.rawRows} unique source rows</span></div>
+   <div className="compact-list">{data.imports.map(item=><div className="import-row" key={item.id}><FileText size={22} aria-hidden="true"/>
+    <div><strong>{item.filename}</strong><small>{item.format} · {item.scope} · {item.rowCount} rows · {item.status==='preview'?'Awaiting confirmation':'Imported'}</small></div>
+    {item.status==='preview'&&<button disabled={busy} onClick={()=>void action(()=>confirmImports([item.id]),'Imported')}>Confirm</button>}
+    <button className="danger-text" disabled={busy} onClick={()=>{if(confirm('Remove this statement and rebuild from the remaining imports?'))void action(()=>api('imports/'+item.id,undefined,'DELETE'),'Statement removed');}}>Remove</button>
+   </div>)}</div>
+   {!data.imports.length&&<Empty>Your imported statements will appear here.</Empty>}
+  </section>
  </>}
- </main><footer>Korss Ledger · Personal finance <span>Amounts in EUR unless shown otherwise</span></footer></div>
- {modal&&data&&<div className="modal-backdrop" onClick={()=>setModal(null)}><section role="dialog" aria-modal="true" aria-label="Edit record" className="modal" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setModal(null)}><X/></button>
+ {tab==='review'&&<ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>}
+ {tab==='settings'&&<>
+ <section className="panel"><h2>Appearance</h2><div className="section-controls"><label>Theme<select value={dark?'dark':'light'} disabled={busy}
+ onChange={event=>{const theme=event.target.value as 'dark'|'light';void action(()=>vault.update(workspace=>{workspace.theme=theme;}));}}><option value="light">Light</option><option value="dark">Dark</option></select></label>
+ <label>Start page<select value={startPage} onChange={event=>{const value=event.target.value;setStartPage(value);if(value)localStorage.setItem('korss-start',value);else localStorage.removeItem('korss-start');}}>
+ <option value="">Match this device</option><option value="expenses">Spending</option><option value="overview">Overview</option></select></label></div></section><section className="panel"><h2>Taxpayer details</h2><p>Used in XML exports and encrypted with the rest of your workspace.</p><form key={data.settings.id} className="form-grid" onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));await action(()=>api('settings',{...f,costMethodSince:Number(f.costMethodSince)}));}}><label>Full name<input name="name" defaultValue={data.settings.name}/></label><label>Personal code (11 digits)<input name="personalCode" pattern="[0-9]{11}" defaultValue={data.settings.personalCode}/></label><label>Email<input name="email" type="email" defaultValue={data.settings.email}/></label><label>Phone<input name="phone" defaultValue={data.settings.phone}/></label><label>Cost method<select name="costMethod" defaultValue={data.settings.costMethod}><option value="FIFO">FIFO</option><option value="AVERAGE">Weighted average</option></select></label><label>Method first used in<input name="costMethodSince" type="number" defaultValue={data.settings.costMethodSince}/></label><div><button className="primary" disabled={busy}>Save taxpayer settings</button></div></form><small>Imported Revolut sale-lot costs take precedence over reconstructed lots. Method changes require review of Latvia’s ten-year consistency rule.</small></section><section className="panel"><h2>Account tax status</h2><p>Ordinary brokerage is the default. Record a VID registration date and evidence to apply investment-account treatment.</p>{[...new Set(data.events.map(e=>e.account))].map(a=><div className="setting-row" key={a}><span>{a}<small>{data.accounts.find(p=>p.account===a)?.regime||'ordinary'}</small></span><button onClick={()=>setModal({type:'account',id:a})}>Configure</button></div>)}</section><CategorySettings data={data} save={(path,body)=>action(()=>api(path,body))} remove={id=>action(()=>api('categories/rule/'+id,undefined,'DELETE'),'Rule removed')}/><section className="panel"><h2>Market data</h2><p>Portfolio uses dated prices from your trades when available. You can enter a newer EUR valuation. Historical FX uses a public rate table and keeps your transaction dates and currencies in the browser.</p></section><McpSettings vault={vault} onDisconnect={()=>void load().catch(e=>setError(e.message))}/></>}
+ </>}
+ </main></div>
+ <nav className="mobile-navigation" aria-label="Main navigation">
+  {mobileIds.map(id=>navItem(navigation.find(item=>item.id===id)!))}
+  <button aria-expanded={menu} aria-current={mobileIds.includes(tab)?undefined:'page'} onClick={()=>setMenu(true)}><MoreHorizontal size={22} aria-hidden="true"/>More</button>
+ </nav>
+ {tab==='expenses'&&data&&!modal&&!menu&&<button className="primary mobile-add" onClick={()=>entry('Expense',spendingAccount)}><Plus size={19}/>Add expense</button>}
+ {menu&&<WorkspaceDialog kind="more-dialog" label="More workspace views" close={()=>setMenu(false)}>
+  <h2>More</h2><nav aria-label="More workspace views">{navigation.filter(item=>!mobileIds.includes(item.id)).map(navItem)}</nav>
+  <button onClick={()=>void vault.signOut().catch(()=>undefined)}><LogOut size={16}/>Sign out</button>
+ </WorkspaceDialog>}
+ {modal&&data&&<WorkspaceDialog kind={modal.type==='daily'?'entry-dialog':'record-dialog'} label={modal.type==='daily'?'Add transaction':modal.type==='event'?'Transaction details':'Edit record'} close={()=>setModal(null)}>
+ {error&&<p className="notice error" role="alert">{error}</p>}
  {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.symbol} · {modalEvent.description}</h2><p>{modalEvent.date} · {modalEvent.account}</p> {modalEvent.rawKind.startsWith('bank-')&&<form className="inline-form" onSubmit={async event=>{
  const form=event.currentTarget;
  event.preventDefault();
@@ -135,8 +330,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {modal.type==='asset' &&<><h2>Asset pricing</h2><p>{modal.id}</p><form onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const ok=await action(()=>api('asset',{...f,key:modal.id,provider:'manual',marketSymbol:f.marketSymbol||null,marketCurrency:f.marketCurrency||null,manualPrice:f.manualPrice||null,priceDate:f.priceDate||null}));if(ok)setModal(null);}}><label>Display name<input name="name" defaultValue={data.assets.find(a=>a.key===modal.id)?.name||modal.id.split(':')[1]}/></label>{!modal.id.startsWith('cash:')&&<label>{modal.id.startsWith('crypto:')?'CoinGecko coin ID (optional)':'Yahoo Finance symbol (optional)'}<input name="marketSymbol" maxLength={48} defaultValue={data.assets.find(a=>a.key===modal.id)?.marketSymbol||''}/></label>}{/^(stock|fund|bond|metal):/.test(modal.id)&&<label>Quote currency (optional)<input name="marketCurrency" pattern="[A-Z]{3}" defaultValue={data.assets.find(a=>a.key===modal.id)?.marketCurrency||''}/></label>}<label>Manual price per unit in EUR<input name="manualPrice" defaultValue={data.assets.find(a=>a.key===modal.id)?.manualPrice||''}/></label><label>Valuation date<input name="priceDate" type="date" defaultValue={data.assets.find(a=>a.key===modal.id)?.priceDate||new Date().toISOString().slice(0,10)}/></label><button className="primary">Save asset</button></form></>}
  {modal.type==='fx'&&<><h2>Verified historical exchange rate</h2><p>Enter the ECB rate in effect at the start of the receipt date. One EUR equals this many units of the foreign currency.</p><form onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const ok=await action(()=>api('fx',{...f,verified:true}));if(ok)setModal(null);}}><label>Income receipt date<input name="date" type="date" required/></label><label>Currency<input name="currency" defaultValue="USD" pattern="[A-Z]{3}" required/></label><label>Units per EUR<input name="unitsPerEur" required inputMode="decimal"/></label><label>Source and publication date<textarea name="source" required minLength={5}/></label><button className="primary">Save verified rate</button></form></>}
  {modal.type==='account'&&<><h2>Account tax status</h2><p>{modal.id}</p><form onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const ok=await action(()=>api('account',{account:modal.id,regime:f.regime,effectiveOn:f.effectiveOn||null,evidence:f.evidence||null,openingContributionEur:f.openingContributionEur||null}));if(ok)setModal(null);}}><label>Regime<select name="regime" defaultValue={data.accounts.find(a=>a.account===modal.id)?.regime||'ordinary'}><option value="ordinary">Ordinary brokerage</option><option value="investment">Registered investment account</option></select></label><label>Effective date<input name="effectiveOn" type="date" defaultValue={data.accounts.find(a=>a.account===modal.id)?.effectiveOn||''}/></label><label>Opening contribution balance (EUR)<input name="openingContributionEur" defaultValue={data.accounts.find(a=>a.account===modal.id)?.openingContributionEur||''}/></label><label>VID confirmation / evidence<textarea name="evidence" defaultValue={data.accounts.find(a=>a.account===modal.id)?.evidence||''}/></label><button className="primary">Save account status</button></form></>}
- </section></div>}
+ </WorkspaceDialog>}
  </div>;
 }
-function allocationGradient(data:Data){const sums=['stock','crypto','cash'].map(t=>Math.max(0,data.holdings.filter(h=>h.key.startsWith(t+':')).reduce((s,h)=>s+Number(h.value||0),0)));const total=sums.reduce((a,b)=>a+b,0);if(!total)return '#e8ecf3';const a=sums[0]/total*100,b=(sums[0]+sums[1])/total*100;return `conic-gradient(#5b64e8 0% ${a}%,#21a78c ${a}% ${b}%,#a9b5ca ${b}% 100%)`;}
-function Holdings({rows,onEdit}:{rows:Data['holdings'];onEdit:(id:string)=>void}){return <div className="table-wrap"><table><thead><tr><th>Asset</th><th>Balance</th><th>Price</th><th>Value</th><th>Source</th></tr></thead><tbody>{rows.map(h=><tr key={h.account+h.key} className="clickable" onClick={()=>onEdit(h.key)}><td><div className="asset-cell"><span className={'asset-icon '+h.key.split(':')[0]}>{h.key.split(':')[1].slice(0,2)}</span><div><strong>{h.name}</strong><small>{h.account}</small></div></div></td><td>{quantity(h.quantity)}{h.warning&&<small className="negative">Review balance</small>}</td><td>{money(h.price)}</td><td><strong>{money(h.value)}</strong></td><td><span className={'badge '+(h.price===null?'amber':'')}>{h.price===null?'Set price':h.provider}</span>{h.asOf&&<small>{h.asOf.slice(0,10)}{h.stale?' · stale':''}</small>}</td></tr>)}</tbody></table>{!rows.length&&<Empty>Import your statements to see your holdings.</Empty>}</div>;}
+function Holdings({rows,onEdit}:{rows:Data['holdings'];onEdit:(id:string)=>void}){return <div className="table-wrap"><table className="responsive-records"><thead><tr><th>Asset</th><th>Balance</th><th>Price</th><th>Value</th><th>Source</th></tr></thead><tbody>{rows.map(h=><tr key={h.account+h.key}><td data-label="Asset"><div className="asset-cell"><span className={'asset-icon '+h.key.split(':')[0]}>{h.key.split(':')[1].slice(0,2)}</span><div><button className="table-link" onClick={()=>onEdit(h.key)}>{h.name}</button><small>{h.account}</small></div></div></td><td data-label="Balance">{quantity(h.quantity)}{h.warning&&<small className="negative">Review balance</small>}</td><td data-label="Price">{money(h.price)}</td><td data-label="Value"><strong>{money(h.value)}</strong></td><td data-label="Source"><span className={'badge '+(h.price===null?'amber':'')}>{h.price===null?'Price unavailable':h.provider}</span>{h.asOf&&<small>{h.asOf.slice(0,10)}{h.stale?' · stale':''}</small>}</td></tr>)}</tbody></table>{!rows.length&&<Empty>Import your statements to see your holdings.</Empty>}</div>;}
