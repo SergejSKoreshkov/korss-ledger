@@ -101,7 +101,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const payload:unknown=JSON.parse(new TextDecoder().decode(bytes));
       const ai=path==='statements/ai'?{input:statementAiInput.parse(payload),kind:'statement' as const}:
         {input:categoryAiRequest.parse(payload),kind:'category' as const};
-      if(!await takeCategoryAiQuota(owner))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
+      if(!await takeCategoryAiQuota(owner,!!personal))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
       try{
         const model=process.env.OPENAI_CATEGORY_MODEL||'gpt-4.1-mini';
         return json(ai.kind==='statement'?await suggestStatementProfile(ai.input,key,model):await requestCategorySuggestions(ai.input,key,model));

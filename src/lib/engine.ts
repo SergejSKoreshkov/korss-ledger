@@ -221,14 +221,14 @@ export function categorize(description:string,rules:CategoryRule[],direction:Cat
 export function budgetDirection(event:Event):CategoryDirection|null {
  return isBudgetIncome(event)?'income':['EXPENSE','REFUND'].includes(event.kind)?'spending':null;
 }
-export function budgetCategory(event:Event,overrides:Record<string,string>,rules:CategoryRule[],aiCategory?:string) {
+export function budgetCategory(event:Event,overrides:Record<string,string>,rules:CategoryRule[]) {
  const direction=budgetDirection(event);
  if(!direction)return null;
- return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction))||aiCategory||null;
+ return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction));
 }
-export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],ai:Record<string,string>={}) {
+export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {
  const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>{
-  const category=budgetCategory(e,overrides,rules,ai[e.id]);
+  const category=budgetCategory(e,overrides,rules);
   return {eventId:e.id,date:taxDate(e.date),description:e.description,category:category??'Other',pendingCategory:category===null,amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null};
  });
  const categories=[...new Set([...defaultCategories,...rows.map(r=>r.category)])].map(name=>({name,total:roundMoney(rows.filter(r=>r.category===name).reduce((s,r)=>s.plus(r.amount),D(0)))}));
@@ -237,11 +237,11 @@ export function expenseSummary(events:Event[],year:number,overrides:Record<strin
 }
 
 
-export function incomeSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],verifiedFx:Map<string,string>,ai:Record<string,string>={}){
+export function incomeSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],verifiedFx:Map<string,string>){
  const rows=events.filter(e=>isBudgetIncome(e)&&taxDate(e.date).startsWith(String(year))).map(e=>{
   const date=taxDate(e.date),fx=verifiedFx.get(date+'|'+e.currency);
   const gross=e.valueEur??(fx&&D(fx).gt(0)?D(e.gross).div(fx).toFixed():null);
-  const category=budgetCategory(e,overrides,rules,ai[e.id]);
+  const category=budgetCategory(e,overrides,rules);
   return {eventId:e.id,account:e.account,date,description:e.description,
    category:category??'Other',pendingCategory:category===null,
    amount:gross,missingFx:gross===null};

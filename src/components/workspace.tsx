@@ -125,8 +125,6 @@ export default function Workspace({vault}:{vault:ClientVault}){
       ('categoryAiUnavailable' in result&&result.categoryAiUnavailable?' · Cloud AI unavailable. Unmatched entries are in Review.':''));
    }else if(result&&typeof result==='object'&&'saved' in result&&'remaining' in result){
     setMessage(`${result.saved} exchange rates added · ${result.remaining} still unavailable`);
-   }else if(result&&typeof result==='object'&&'categorized' in result){
-    setMessage(result.categorized?result.categorized+' merchant categories applied':'No confident matches. Confirm the remaining categories below.');
    }else setMessage(success);
    return true;
   }catch(error){setError((error as Error).message);return false;}
@@ -367,8 +365,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </section>
  </>}
  {tab==='review'&&<>
-  <CategoryReview key={year} data={data} busy={busy} confirm={confirmCategory} analyze={()=>void action(
-   async()=>({categorized:await analyzeCategories(vault,dataYear)}))}/>
+  {data.year===year&&<CategoryReview key={year} data={data} busy={busy} confirm={confirmCategory} analyze={direction=>action(
+   async()=>{await analyzeCategories(vault,dataYear,direction);},'')}/>}
   <ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>
  </>}
  {tab==='settings'&&<>

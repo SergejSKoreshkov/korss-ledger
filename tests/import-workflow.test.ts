@@ -8,21 +8,24 @@ import {taxDate} from '../src/lib/money';
 import {shiftDay} from '../src/lib/price-history';
 import {planMarkets} from '../src/lib/market-sync';
 import {categoryAiRequest,sanitizeCategorySuggestions} from '../src/lib/category-ai';
+import {analyzeCategories,generateCategoryAlias} from '../src/lib/category-ai-client';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
 function fixture() {
   const workspace=emptyWorkspace();
-  const api=workspaceActions({
+  const vault={
+    accountId:()=> 'synthetic',
     read:async operation=>operation(workspace),
     update:async operation=>operation(workspace)
-  } as ClientVault);
+  } as ClientVault;
+  const api=workspaceActions(vault);
   const add=(filename:string,text:string)=>{
     const preview=previewImport(workspace,filename,bytes(text),'main',[]);
     commitImport(workspace,[preview.id]);
     return preview;
   };
-  return {workspace,api,add};
+  return {workspace,api,add,vault};
 }
 
 test('stores a personal OpenAI key in its own workspace and keeps it out of derived state',async()=>{
@@ -57,7 +60,8 @@ test('confirms unmatched categories, learns across years, and preserves explicit
   assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===pin.id)?.pendingCategory,false);
   await api('categories/rule',{contains:'anvil makers',direction:'spending',category:'Shopping',matchMode:'identity'});
   assert.equal(state(workspace,2025).expenses.rows[0].category,'Shopping');
-  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===next.id)?.category,'Workshop');
+  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===next.id)?.category,'Shopping');
+  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===pin.id)?.category,'Other');
 });
 
 test('only accepts requested AI matches and safe aliases; unfamiliar labels stay pending',()=>{
@@ -79,9 +83,48 @@ test('only accepts requested AI matches and safe aliases; unfamiliar labels stay
   assert.equal(result[0].alias,null);
   workspace.categorySuggestions=Object.fromEntries(result.map(item=>[item.direction+'|'+item.merchant,item]));
   const resolved=state(workspace,2026);
-  assert.equal(resolved.expenses.rows.find(row=>row.description.startsWith('Electra'))?.category,'Subscriptions');
+  assert.equal(resolved.expenses.rows.find(row=>row.description.startsWith('Electra'))?.pendingCategory,true);
+  assert.equal(resolved.pendingCategories.find(group=>group.direction==='spending'&&group.description.startsWith('Electra'))?.suggestion,'Subscriptions');
   assert.equal(resolved.pendingCategories.find(group=>group.direction==='income')?.suggestion,'Salary');
   assert(resolved.pendingCategories.some(group=>group.description.includes('Personal memo')));
+});
+
+test('AI review advances past partial batches and confirmed matchers update historical and future entries',async context=>{
+  const {workspace,api,add,vault}=fixture();
+  workspace.categoryAiEnabled=true;
+  const header='Date,Description,Amount,Currency,Merchant\n';
+  const merchants=Array.from('abcdefghijklmnopq',letter=>'Tessel '+letter);
+  add('bank.csv',header+merchants.map((merchant,index)=>`2026-03-${String(index+1).padStart(2,'0')},${merchant},-3,EUR,${merchant}`).join('\n')+
+    '\n2025-02-01,Arden North Services,20,EUR,Arden North Services\n2026-02-01,Arden North Studio,40,EUR,Arden North Studio\n');
+  const calls:string[][]=[];
+  context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
+    const {entries,purpose}=categoryAiRequest.parse(JSON.parse(String(options?.body)));
+    assert.equal(purpose,'classify');
+    calls.push(entries.map(entry=>entry.merchant));
+    const match=entries[0];
+    return Response.json([{...match,category:match.direction==='income'?'Sale':'Shopping',confidence:'high',
+      alias:match.direction==='income'?'arden north':null}]);
+  });
+  assert.equal(await analyzeCategories(vault,2026,'spending'),16);
+  const first=state(workspace,2026);
+  const spending=first.pendingCategories.find(row=>row.suggestion==='Shopping')!;
+  await api('category/confirm?year=2026',{eventId:spending.eventId,category:'Shopping',learn:true});
+  assert.equal(await analyzeCategories(vault,2026,'spending'),1);
+  assert.equal(await analyzeCategories(vault,2026,'spending'),0);
+  assert.equal(await analyzeCategories(vault,2026,'income'),1);
+  assert.deepEqual(calls.map(batch=>batch.length),[16,1,1]);
+  assert.equal(new Set(calls.flat()).size,18);
+  const current=state(workspace,2026);
+  const income=current.pendingCategories.find(row=>row.suggestion==='Sale')!;
+  const alias=await generateCategoryAlias(vault,current,income.eventId,'Sale');
+  assert.equal(alias,'arden north');
+  await api('category/confirm?year=2026',{eventId:income.eventId,category:'Sale',alias,learn:true});
+  assert.deepEqual(state(workspace,2025).income.categories,[{name:'Sale',total:'20.00'}]);
+  add('new-bank.csv',header+'2026-03-19,Arden North Works,60,EUR,Arden North Works\n');
+  assert.deepEqual(state(workspace,2026).income.categories,[{name:'Sale',total:'100.00'}]);
+  await api('categories/rule',{contains:'arden north',category:'Grants',direction:'income',matchMode:'merchant'});
+  assert.deepEqual(state(workspace,2026).income.categories,[{name:'Grants',total:'100.00'}]);
+  assert.deepEqual(state(workspace,2025).income.categories,[{name:'Grants',total:'20.00'}]);
 });
 
 test('imports named positions and dated prices without creating buys or duplicating holdings',()=>{

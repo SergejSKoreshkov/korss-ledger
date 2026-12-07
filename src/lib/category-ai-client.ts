@@ -1,5 +1,5 @@
 import {categoryAiRequest,categoryAiResult} from './category-ai';
-import {aiCategoryLabel,categorySuggestionKey} from './category-matching';
+import {aiCategoryLabel,categorySuggestionKey,type CategoryDirection} from './category-matching';
 import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 import type {z} from 'zod';
@@ -18,22 +18,25 @@ async function ask(vault:ClientVault,input:z.infer<typeof categoryAiRequest>,key
  return categoryAiResult.parse(await response.json());
 }
 
-export async function analyzeCategories(vault:ClientVault,year:number) {
+export async function analyzeCategories(vault:ClientVault,year:number,direction:CategoryDirection|'all'='all') {
  const {data,key}=await vault.read(workspace=>({data:state(workspace,year),key:workspace.categoryOpenAiKey}));
  if(!data.categoryAiEnabled)return 0;
  const categories={
   spending:data.spendingCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40),
   income:data.incomeCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40)
  };
- const entries=data.categoryCandidates.filter(entry=>categories[entry.direction].length>0).slice(0,16);
+ const entries=data.categoryCandidates.filter(entry=>(direction==='all'||entry.direction===direction)&&categories[entry.direction].length>0).slice(0,16);
  if(!entries.length)return 0;
  const results=await ask(vault,{purpose:'classify',entries,categories},key);
- if(!results.length)return 0;
+ const matches=new Map(results.map(item=>[categorySuggestionKey(item.direction,item.merchant),item]));
  return vault.update(workspace=>{
   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)return 0;
   workspace.categorySuggestions??={};
-  for(const item of results)workspace.categorySuggestions[categorySuggestionKey(item.direction,item.merchant)]=item;
-  return results.filter(item=>item.confidence==='high'&&item.category).length;
+  for(const entry of entries){
+   const key=categorySuggestionKey(entry.direction,entry.merchant);
+   workspace.categorySuggestions[key]??=matches.get(key)??{...entry,category:null,confidence:'low',alias:null};
+  }
+  return entries.length;
  });
 }
 
@@ -41,8 +44,10 @@ export async function generateCategoryAlias(vault:ClientVault,data:ReturnType<ty
  const merchant=data.categoryHints[eventId];
  const direction=data.income.rows.some(row=>row.eventId===eventId)?'income':'spending';
  if(!data.categoryAiEnabled||!merchant||!aiCategoryLabel.test(name))return null;
- const {allowed,key}=await vault.read(workspace=>({allowed:workspace.categoryAiEnabled===true,key:workspace.categoryOpenAiKey}));
+ const {allowed,key,suggestion}=await vault.read(workspace=>({allowed:workspace.categoryAiEnabled===true,
+  key:workspace.categoryOpenAiKey,suggestion:workspace.categorySuggestions?.[categorySuggestionKey(direction,merchant)]}));
  if(!allowed)return null;
+ if(suggestion)return suggestion.alias;
  const results=await ask(vault,{purpose:'learn',entries:[{direction,merchant}],
   categories:{spending:direction==='spending'?[name]:[],income:direction==='income'?[name]:[]}},key);
  return results.find(item=>item.direction===direction&&item.merchant===merchant)?.alias??null;

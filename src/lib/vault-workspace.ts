@@ -666,7 +666,6 @@ export function state(workspace: VaultWorkspace, year: number) {
   const categoryChoices={spending:spendingCategories,income:incomeCategories};
   const categoryCandidates:{merchant:string;direction:CategoryDirection}[]=[];
   const candidatesSeen=new Set<string>();
-  const aiCategories:Record<string,string>={};
   const categoryHints:Record<string,string>={};
   const pendingYears=new Map<number,number>();
   const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;suggestion:string|null;learnable:boolean;transferable:boolean}>();
@@ -682,25 +681,22 @@ export function state(workspace: VaultWorkspace, year: number) {
     if(merchant)categoryHints[event.id]=merchant;
     if(budgetCategory(event,overrides,rules))continue;
     const suggestion=saved?.category&&categoryChoices[direction].includes(saved.category)?saved.category:null;
-    if(suggestion&&saved?.confidence==='high'){
-      aiCategories[event.id]=suggestion;
-      continue;
-    }
-    if(merchant&&key&&!saved&&!candidatesSeen.has(key)){
+    const categoryYear=Number(taxDate(event.date).slice(0,4));
+    if(categoryYear===year&&merchant&&key&&!saved&&!candidatesSeen.has(key)){
       candidatesSeen.add(key);
       categoryCandidates.push({direction,merchant});
     }
-    const categoryYear=Number(taxDate(event.date).slice(0,4));
     pendingYears.set(categoryYear,(pendingYears.get(categoryYear)??0)+1);
     if(categoryYear!==year)continue;
     const identity=reusableMerchant(event.description);
     const group=direction+'|'+(identity||event.id);
     const prior=pending.get(group);
-    if(prior)prior.count++;
-    else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,suggestion,learnable:!!identity,transferable:canConfirmCashTransfer(event)});
+    if(prior&&(!suggestion||prior.suggestion))prior.count++;
+    else pending.set(group,{eventId:event.id,description:event.description,direction,count:(prior?.count??0)+1,
+      suggestion,learnable:!!identity,transferable:canConfirmCashTransfer(event)});
   }
-  const expenses=expenseSummary(events,year,overrides,rules,aiCategories);
-  const income=incomeSummary(events,year,overrides,rules,verifiedFx,aiCategories);
+  const expenses=expenseSummary(events,year,overrides,rules);
+  const income=incomeSummary(events,year,overrides,rules,verifiedFx);
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));

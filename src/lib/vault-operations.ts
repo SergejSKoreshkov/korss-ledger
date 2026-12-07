@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {csv} from './csv';
-import {budgetDirection,categoryMatchText} from './engine';
+import {budgetCategory,budgetDirection,categoryMatchText} from './engine';
 import {canConfirmCashTransfer} from './transfer-routes';
 import {merchantIdentity,reusableMerchant,validLearnedAlias} from './category-matching';
 import {openAiApiKey} from './category-ai';
@@ -172,7 +172,6 @@ export function workspaceActions(vault: ClientVault) {
         if(!newCategory&&!existing)throw Error('Choose an existing category.');
         const selected=existing??name;
         if(!existing)workspace[field]=[...(workspace[field]??[]),selected];
-        replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:selected});
         const identity=reusableMerchant(event.description);
         if(identity&&learn){
           const hint=data.categoryHints[eventId];
@@ -180,11 +179,15 @@ export function workspaceActions(vault: ClientVault) {
           const choice=phrase&&phrase!==identity?{contains:phrase,matchMode:'merchant' as const}:{contains:identity,matchMode:'identity' as const};
           const existingRule=(contains:string)=>workspace.rules.find(item=>(item.direction??'spending')===direction&&
             categoryMatchText(item.contains)===contains);
-          const rule=existingRule(choice.contains)?{contains:identity,matchMode:'identity' as const}:choice;
+          const existingChoice=existingRule(choice.contains);
+          const rule=existingChoice&&existingChoice.category!==selected?{contains:identity,matchMode:'identity' as const}:choice;
           const prior=existingRule(rule.contains);
           if(!prior)workspace.rules.push({id:crypto.randomUUID(),...rule,category:selected,direction});
           else if(prior.matchMode==='identity')prior.category=selected;
         }
+        if(identity&&learn&&budgetCategory(event,{},workspace.rules)===selected){
+          workspace.categories=workspace.categories.filter(item=>item.eventId!==eventId);
+        }else replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:selected});
       } else if(path==='categories/ai-preference'){
         workspace.categoryAiEnabled=z.strictObject({enabled:z.boolean()}).parse(input).enabled;
       } else if(path==='categories/ai-key'){

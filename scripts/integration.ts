@@ -105,7 +105,7 @@ async function main() {
       const mapping=await request('statements/ai','POST',first,statementInput);
       assert.equal(mapping.status,200);
       assert.deepEqual((await mapping.json()).fields,[{field:'Date',id:0},{field:'Amount',id:1}]);
-      for(let i=0;i<5;i++){
+      for(let i=0;i<7;i++){
         const result=await request('categories/ai','POST',first,categoryInput);
         assert.equal(result.status,200);
         assert.equal((await result.json())[0].category,'Shopping');
@@ -113,6 +113,7 @@ async function main() {
       assert.equal(used[1],'Bearer '+personalKey);
       assert(used.slice(2).every(header=>header==='Bearer fixture-only'));
       assert.equal((await request('categories/ai','POST',first,categoryInput)).status,429);
+      assert.equal((await request('categories/ai','POST',{...first,Authorization:'Bearer '+personalKey},categoryInput)).status,200);
     } finally {
       globalThis.fetch=originalFetch;
       if(originalApiKey===undefined)delete process.env.OPENAI_API_KEY;
