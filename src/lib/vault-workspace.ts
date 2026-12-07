@@ -49,6 +49,7 @@ export type VaultWorkspace = {
   spendingCategories?: string[];
   incomeCategories?: string[];
   categoryAiEnabled?:boolean;
+  categoryOpenAiKey?:string;
   categorySuggestions?:Record<string,CategorySuggestion>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
@@ -663,7 +664,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
-    categoryCandidates,categoryHints,categoryAiEnabled:workspace.categoryAiEnabled===true,
+    categoryCandidates,categoryHints,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)

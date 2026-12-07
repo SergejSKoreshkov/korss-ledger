@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {csv} from './csv';
 import {budgetDirection,categoryMatchText} from './engine';
 import {merchantIdentity,reusableMerchant,validLearnedAlias} from './category-matching';
+import {openAiApiKey} from './category-ai';
 import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evolution';
 import {D,taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
@@ -166,6 +167,10 @@ export function workspaceActions(vault: ClientVault) {
         }
       } else if(path==='categories/ai-preference'){
         workspace.categoryAiEnabled=z.strictObject({enabled:z.boolean()}).parse(input).enabled;
+      } else if(path==='categories/ai-key'){
+        const {key}=z.strictObject({key:openAiApiKey.nullable()}).parse(input);
+        if(key===null)delete workspace.categoryOpenAiKey;
+        else workspace.categoryOpenAiKey=key;
       } else if (path === 'category') {
         const {eventId, category, contains} = z.object({eventId: z.string(), category: z.string().min(1).max(60), contains: z.string().max(100).optional()}).parse(input);
         replaceRecord(workspace.categories, item => item.eventId === eventId, {eventId, category});

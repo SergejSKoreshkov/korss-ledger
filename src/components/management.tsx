@@ -182,12 +182,32 @@ export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openI
 
 export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:(id:string)=>Promise<boolean>}){
   const [direction,setDirection]=useState<'spending'|'income'>('spending');
+  const [savingKey,setSavingKey]=useState(false);
   const categories=direction==='income'?data.incomeCategories:data.spendingCategories;
+  async function saveKey(key:string|null){
+    setSavingKey(true);
+    try{return await save('categories/ai-key',{key});}
+    finally{setSavingKey(false);}
+  }
   return <section className="panel category-settings">
     <h2>Categories and rules</h2>
     <label><input type="checkbox" checked={data.categoryAiEnabled}
       onChange={event=>void save('categories/ai-preference',{enabled:event.target.checked})}/> Use cloud AI for category matching</label>
     <p>Cloud AI sends selected merchant or payer names and category names to OpenAI. Matching rules and confirmations are stored in your encrypted workspace.</p>
+    <form className="inline-form" onSubmit={async event=>{
+      event.preventDefault();
+      const form=event.currentTarget;
+      if(await saveKey(String(new FormData(form).get('key')??'')))form.reset();
+    }}>
+      <label>OpenAI API key<input name="key" type="password" autoComplete="new-password" spellCheck={false} required maxLength={503}
+        placeholder={data.categoryOpenAiKeySaved?'Enter a replacement key':'sk-…'}/></label>
+      <div><button disabled={savingKey}>{data.categoryOpenAiKeySaved?'Replace key':'Save key'}</button>
+      {data.categoryOpenAiKeySaved&&<button type="button" disabled={savingKey} onClick={async event=>{
+        const form=event.currentTarget.form;
+        if(await saveKey(null))form?.reset();
+      }}>Remove key</button>}</div>
+    </form>
+    <small>{data.categoryOpenAiKeySaved?'Personal key saved in your encrypted workspace.':'No personal key saved.'} Your key takes priority over any shared server key.</small>
     <label>Transaction direction<select value={direction} onChange={event=>setDirection(event.target.value==='income'?'income':'spending')}><option value="spending">Spending</option><option value="income">Income</option></select></label>
     <p>Rules apply to matching imported transactions, including past transactions. A category chosen on an individual transaction takes priority.</p>
     <form className="inline-form category-create-form" onSubmit={async event=>{

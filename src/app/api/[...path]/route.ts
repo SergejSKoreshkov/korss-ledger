@@ -2,7 +2,7 @@ import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
 import {marketRequest} from '@/lib/market-feeds';
 import {fetchMarket,fetchMarketIdentities} from '@/lib/market-provider';
-import {categoryAiRequest,requestCategorySuggestions} from '@/lib/category-ai';
+import {categoryAiRequest,openAiApiKey,OpenAiKeyRejected,requestCategorySuggestions} from '@/lib/category-ai';
 import {takeCategoryAiQuota} from '@/lib/category-ai-quota';
 import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
@@ -90,15 +90,19 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
     if(path==='categories/ai'&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
-      const key=process.env.OPENAI_API_KEY;
-      if(!key)return json({error:'Cloud AI is not configured for this deployment.'},503);
+      const credential=request.headers.get('Authorization');
+      const personal=credential===null?null:openAiApiKey.safeParse(/^Bearer (.+)$/i.exec(credential)?.[1]);
+      if(personal&&!personal.success)return json({error:'Enter a valid OpenAI API key.'},400);
+      const key=personal?.data??process.env.OPENAI_API_KEY;
+      if(!key)return json({error:'Add an OpenAI API key in Categories and rules to use cloud AI.'},503);
       const bytes=await readCiphertext(request,8192);
       if(!bytes)return json({error:'Invalid category request.'},400);
       const input=categoryAiRequest.parse(JSON.parse(new TextDecoder().decode(bytes)));
       if(!await takeCategoryAiQuota(owner))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
       try{
         return json(await requestCategorySuggestions(input,key,process.env.OPENAI_CATEGORY_MODEL||'gpt-4.1-mini'));
-      }catch{
+      }catch(error){
+        if(error instanceof OpenAiKeyRejected&&personal)return json({error:'OpenAI rejected your API key. Replace it in Categories and rules.'},422);
         return json({error:'Cloud AI did not return category matches. Local category matching is available.'},502);
       }
     }

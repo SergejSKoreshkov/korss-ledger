@@ -25,6 +25,23 @@ function fixture() {
   return {workspace,api,add};
 }
 
+test('stores a personal OpenAI key in its own workspace and keeps it out of derived state',async()=>{
+  const {workspace,api}=fixture();
+  const other=fixture();
+  const key='sk-fixture_only_personal_key';
+  await api('categories/ai-key',{key});
+  assert.equal(workspace.categoryOpenAiKey,key);
+  const derived=state(workspace,2026);
+  assert.equal(derived.categoryOpenAiKeySaved,true);
+  assert(!JSON.stringify(derived).includes(key));
+  assert.equal(state(other.workspace,2026).categoryOpenAiKeySaved,false);
+  await assert.rejects(api('categories/ai-key',{key:'invalid-key'}));
+  await api('categories/ai-key',{key:'sk-fixture_only_replacement'});
+  assert.equal(workspace.categoryOpenAiKey,'sk-fixture_only_replacement');
+  await api('categories/ai-key',{key:null});
+  assert.equal(state(workspace,2026).categoryOpenAiKeySaved,false);
+});
+
 test('confirms unmatched categories, learns across years, and preserves explicit overrides',async()=>{
   const {workspace,api,add}=fixture();
   add('bank.csv','Date,Description,Amount,Currency\n'+

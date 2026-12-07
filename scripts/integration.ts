@@ -69,20 +69,35 @@ async function main() {
     const originalApiKey=process.env.OPENAI_API_KEY;
     try {
       process.env.OPENAI_API_KEY='fixture-only';
+      const personalKey='sk-fixture_only_personal_key';
+      const used:string[]=[];
       globalThis.fetch=async (url,options)=>{
         assert.equal(url,'https://api.openai.com/v1/responses');
         const body=JSON.parse(String(options?.body));
         assert.equal(body.store,false);
         assert.equal(body.input,categoryInput);
+        const authorization=new Headers(options?.headers).get('Authorization');
+        used.push(authorization??'');
+        if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
         return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
           {merchant:'sample stationery',direction:'spending',category:'Shopping',confidence:'high',alias:'sample stationery'}
         ]})}]}]});
       };
-      for(let i=0;i<8;i++){
+      assert.equal((await request('categories/ai','POST',{...first,Authorization:'Bearer malformed'},categoryInput)).status,400);
+      assert.equal((await request('categories/ai','POST',{...first,Authorization:'Bearer sk-fixture_only_rejected_key'},categoryInput)).status,422);
+      delete process.env.OPENAI_API_KEY;
+      assert.equal((await request('categories/ai','POST',first,categoryInput)).status,503);
+      const personal=await request('categories/ai','POST',{...first,Authorization:'Bearer '+personalKey},categoryInput);
+      assert.equal(personal.status,200);
+      assert(!JSON.stringify(await personal.json()).includes(personalKey));
+      process.env.OPENAI_API_KEY='fixture-only';
+      for(let i=0;i<6;i++){
         const result=await request('categories/ai','POST',first,categoryInput);
         assert.equal(result.status,200);
         assert.equal((await result.json())[0].category,'Shopping');
       }
+      assert.equal(used[1],'Bearer '+personalKey);
+      assert(used.slice(2).every(header=>header==='Bearer fixture-only'));
       assert.equal((await request('categories/ai','POST',first,categoryInput)).status,429);
     } finally {
       globalThis.fetch=originalFetch;
