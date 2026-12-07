@@ -101,7 +101,7 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
  pairByReference(events,rows,reviews);
  // Indistinguishable repeats between the same two accounts would otherwise stay as half-transfers.
  pairInterchangeable(cash,(out,into)=>closeInTime(out,into)&&!!out.accountNumber&&!!into.accountNumber&&out.accountNumber!==into.accountNumber&&
-  out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL',classifyCash);
+  counterpartiesAgree(out,into)&&out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL',classifyCash);
  pairInterchangeable(manual,()=>true,linkTransfer);
 }
 
@@ -136,6 +136,8 @@ const referenceOf=(row:SourceRow|undefined)=>{
  const value=(row?.data.Reference||row?.data.DocumentNumber||row?.data.Transaction||'').trim();
  return value.length>=4&&!/^(?:-|n\/a|none|null|not provided|notprovided|sepa|transfer)$/i.test(value)?value:'';
 };
+const counterpartiesAgree=(out:Movement,into:Movement)=>
+ (!out.peer||!into.accountNumber||out.peer===into.accountNumber)&&(!into.peer||!out.accountNumber||into.peer===out.accountNumber);
 
 // A shared bank reference links both sides even across currencies or when only one side was marked as a transfer.
 export function pairByReference(events:Event[],rows:Map<string,SourceRow>,reviews:Record<string,ReviewValue>){
@@ -144,15 +146,20 @@ export function pairByReference(events:Event[],rows:Map<string,SourceRow>,review
   const leg=cashLeg(event);
   const reviewed=reviews[event.id]?.kind;
   if(!leg||event.transfer||reviewed&&reviewed!=='INTERNAL'||!['INTERNAL','EXPENSE','INCOME','DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
-  const reference=referenceOf(rows.get(event.id));
+  const row=rows.get(event.id);
+  if(!row?.format.startsWith('bank-'))continue;
+  const reference=referenceOf(row);
   if(!reference)continue;
-  const group=groups.get(reference)??[];group.push({event,amount:D(leg.quantity)});groups.set(reference,group);
+  const group=groups.get(reference)??[];
+  group.push({event,amount:D(leg.quantity),accountNumber:row.data.Account,peer:row.data.CounterpartyAccount});
+  groups.set(reference,group);
  }
  pairUnique(groups,(out,into)=>{
-  if(Math.abs(Date.parse(taxDate(out.event.date))-Date.parse(taxDate(into.event.date)))>2*86_400_000)return false;
-  const sameAmount=out.event.legs[0].asset===into.event.legs[0].asset&&out.amount.abs().eq(into.amount);
-  const marked=out.event.kind==='INTERNAL'||into.event.kind==='INTERNAL';
-  return sameAmount&&marked||out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL';
+  if(!counterpartiesAgree(out,into)||Math.abs(Date.parse(taxDate(out.event.date))-Date.parse(taxDate(into.event.date)))>2*86_400_000)return false;
+  if(out.event.legs[0].asset===into.event.legs[0].asset){
+   return out.amount.abs().eq(into.amount)&&(out.event.kind==='INTERNAL'||into.event.kind==='INTERNAL');
+  }
+  return out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL';
  },(out,into)=>{linkTransfer(out,into);out.kind='INTERNAL';into.kind='INTERNAL';});
 }
 

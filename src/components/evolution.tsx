@@ -124,7 +124,8 @@ export function Evolution({vault,data,account,setAccount,edit,openEvent,range,se
     <div><small>Net contributions</small><strong>{euro(Number(active.contributions))}</strong></div>
     <div><small>Value less contributions</small><strong>{active.value===null?'Unavailable':euro(Number(active.value)-Number(active.contributions))}</strong></div>
     <div title="Growth between valuations with deposits and withdrawals removed, so periods compare fairly."><small>Time-weighted return</small>
-     <strong>{returns.twr?returns.twr.percent+'%':'—'}</strong>{returns.twr?.annualized&&<small>{returns.twr.annualized}% a year</small>}</div>
+     <strong>{returns.twr?returns.twr.percent+'%':'—'}</strong>{returns.twr?.annualized&&<small>{returns.twr.annualized}% a year</small>}
+     {returns.twr?.skipped?<small>{returns.twr.skipped} unmeasurable intervals excluded</small>:null}</div>
     <div title="The annual rate your own deposits and withdrawals actually earned, including their timing."><small>Money-weighted return</small>
      <strong>{returns.mwr?returns.mwr.annualized+'% a year':'—'}</strong></div>
    </div>

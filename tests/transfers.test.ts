@@ -5,11 +5,10 @@ import {workspaceActions} from '../src/lib/vault-operations';
 import type {ClientVault} from '../src/lib/vault-client';
 import {D, taxDate} from '../src/lib/money';
 
-const header='Date,Account,Description,Amount,Currency,Kind,Reference\n';
 function fixture(){
   const workspace=emptyWorkspace();
   const api=workspaceActions({read:async operation=>operation(workspace),update:async operation=>operation(workspace)} as ClientVault);
-  const add=(filename:string,lines:string[])=>{
+  const add=(filename:string,lines:string[],header='Date,Account,Description,Amount,Currency,Kind,Reference\n')=>{
     const preview=previewImport(workspace,filename,new TextEncoder().encode(header+lines.join('\n')),'main',[]);
     commitImport(workspace,[preview.id]);
   };
@@ -66,6 +65,21 @@ test('a shared reference pairs a marked transfer with a plain incoming entry and
   assert.equal(data.income.total,'0.00');
   assert.ok(data.events.every(event=>event.transfer?.peerId));
   assertTransferInvariant(data);
+});
+
+test('references and identical amounts cannot override conflicting bank counterparties',()=>{
+  const {workspace,add}=fixture();
+  add('conflicts.csv',[
+    '2026-03-01,Checking,To savings,-100,EUR,transfer,REF-1111,Savings',
+    '2026-03-01,Dollar,From other account,7,USD,transfer,REF-1111,Other',
+    '2026-03-02,Checking,To savings,-50,EUR,transfer,OUT-1111,Savings',
+    '2026-03-02,Checking,To savings,-50,EUR,transfer,OUT-2222,Savings',
+    '2026-03-02,Dollar,From other account,50,EUR,transfer,IN-1111,Other',
+    '2026-03-02,Dollar,From other account,50,EUR,transfer,IN-2222,Other'
+  ],'Date,Account,Description,Amount,Currency,Kind,Reference,Counterparty Account\n');
+  const data=state(workspace,2026);
+  assert.equal(data.transferReview.length,6);
+  assert.ok(data.events.every(event=>!event.transfer?.peerId));
 });
 
 test('half-transfers are queued, and a chosen destination or "not a transfer" resolves them',async()=>{

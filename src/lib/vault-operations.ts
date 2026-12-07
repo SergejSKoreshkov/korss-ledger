@@ -318,12 +318,13 @@ export function workspaceActions(vault: ClientVault) {
         const selected=existing??name;
         if(!existing)workspace[field]=[...(workspace[field]??[]),selected];
         const identity=reusableMerchant(event.description);
-        if(identity&&learn){
+        const lowConfidence=data.aiReviewedCategories.some(row=>row.confidence==='low'&&row.category===selected&&row.eventIds.includes(eventId));
+        if(identity&&learn&&!lowConfidence){
           const hint=data.categoryHints[eventId];
           const phrase=alias&&hint&&validLearnedAlias(hint,alias)&&(' '+merchantIdentity(event.description)+' ').includes(' '+alias+' ')?alias:null;
           learnCategoryRule(workspace,direction,selected,identity,phrase);
         }
-        if(identity&&learn&&budgetCategory(event,{},workspace.rules)===selected){
+        if(identity&&learn&&!lowConfidence&&budgetCategory(event,{},workspace.rules)===selected){
           workspace.categories=workspace.categories.filter(item=>item.eventId!==eventId);
         }else replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:selected});
       } else if(path==='categories/ai-preference'){

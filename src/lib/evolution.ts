@@ -74,7 +74,16 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
       const positions=balances.get(e.account)??new Map<string,ReturnType<typeof D>>();
       for(const leg of e.legs)positions.set(leg.asset,(positions.get(leg.asset)||D(0)).plus(leg.quantity));
       balances.set(e.account,positions);
-      if(e.transfer&&inPortfolio(e.transfer.account))continue;
+      if(e.transfer){
+        if(inPortfolio(e.transfer.account))continue;
+        const leg=e.legs.length===1?e.legs[0]:undefined;
+        const rate=leg&&transactionPrice(leg.asset,date);
+        const value=leg&&(rate?D(leg.quantity).mul(rate):e.valueEur!==null?
+          D(e.valueEur).abs().mul(D(leg.quantity).isNegative()?-1:1):null);
+        if(value)contributions.set(e.account,(contributions.get(e.account)??D(0)).plus(value));
+        else unknownFlows++;
+        continue;
+      }
       if(e.kind==='DEPOSIT'||e.kind==='WITHDRAWAL'){
         const rate=transactionPrice('cash:'+e.currency,date);
         const value=e.valueEur!==null?D(e.valueEur).abs():rate?.mul(D(e.gross).abs());
@@ -85,9 +94,10 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
     const reportedToday=providerTotals.get(day);
     const accountValues=[...new Set([...balances.keys(),...periodAccounts])].filter(name=>periodAccounts.has(name)).map(name=>{
       const reported=reportedToday?.get(name);
+      const positions=balances.get(name);
       let value=D(0),priced=0,missing=0,carried=0;
       if(reported===undefined){
-        for(const [key,qty] of balances.get(name)??[]){
+        for(const [key,qty] of positions??[]){
           if(qty.abs().lte('0.0000000001'))continue;
           const quote=price(key,day);
           if(quote===null||qty.lt(0)&&!key.startsWith('cash:')){missing++;continue;}
@@ -95,7 +105,7 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
           if(quote.observedOn!==day)carried++;
         }
       }
-      return {account:name,value:reported!==undefined?D(reported).toFixed(2):priced?value.toFixed(2):null,
+      return {account:name,value:reported!==undefined?D(reported).toFixed(2):priced||positions?.size&&!missing?value.toFixed(2):null,
         contributions:(contributions.get(name)??D(0)).toFixed(2),missing,carried,reported:reported!==undefined};
     });
     const valued=accountValues.filter(item=>item.value!==null);

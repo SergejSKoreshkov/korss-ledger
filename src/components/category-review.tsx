@@ -20,20 +20,24 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progre
  const reviewed=data.aiReviewedCategories.map(({eventIds,category,...row})=>({
   ...row,eventIds,eventId:eventIds[0],count:eventIds.length,suggestion:category
  }));
- // Low-confidence suggestions start unselected, so Apply all never takes a guess without a look.
- const [skipped,setSkipped]=useState<Set<string>>(()=>new Set(reviewed.filter(row=>row.confidence!=='high').map(row=>row.eventId)));
- const selected=reviewed.filter(row=>!skipped.has(row.eventId));
+ const [selectionOverrides,setSelectionOverrides]=useState<Record<string,boolean>>({});
+ const selectionKey=(row:typeof reviewed[number])=>JSON.stringify([row.suggestion,row.confidence,row.eventIds]);
+ const isSelected=(row:typeof reviewed[number])=>selectionOverrides[selectionKey(row)]??row.confidence==='high';
+ const selected=reviewed.filter(isSelected);
  const reviewedCount=reviewed.reduce((total,row)=>total+row.count,0);
  const selectedCount=selected.reduce((total,row)=>total+row.count,0);
- const toggleRow=(eventId:string)=>setSkipped(current=>{const next=new Set(current);if(next.has(eventId))next.delete(eventId);else next.add(eventId);return next;});
+ const toggleRow=(eventId:string)=>{
+  const row=reviewed.find(item=>item.eventId===eventId);
+  if(row)setSelectionOverrides(current=>({...current,[selectionKey(row)]:!isSelected(row)}));
+ };
  return <>
   {reviewedCount>0&&<section className="panel category-review" aria-labelledby="ai-reviewed-title">
    <div className="panel-title">
     <div><h2 id="ai-reviewed-title">AI reviewed</h2><p>{reviewedCount.toLocaleString('en-IE')} {reviewedCount===1?'transaction':'transactions'} across all years · {selectedCount.toLocaleString('en-IE')} selected. Only high-confidence choices become reusable rules.</p></div>
-    <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>applyAll(reviewed.filter(row=>skipped.has(row.eventId)).flatMap(row=>row.eventIds))}>Apply selected</button>
+    <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>applyAll(reviewed.filter(row=>!isSelected(row)).flatMap(row=>row.eventIds))}>Apply selected</button>
    </div>
    <ReviewList rows={reviewed} data={data} busy={busy} confirm={confirm} autoExpand={false}
-    selection={{isSelected:eventId=>!skipped.has(eventId),toggle:toggleRow,reject}}/>
+    selection={{isSelected:eventId=>selected.some(row=>row.eventId===eventId),toggle:toggleRow,reject}}/>
   </section>}
   <section className="panel category-review" aria-labelledby="category-review-title">
    <div className="panel-title">
@@ -86,6 +90,8 @@ function CategoryRow({row,categories,data,selection:picker,open,toggle,busy,conf
  const [learn,setLearn]=useState(true);
  const editor=useId();
  const category=selection??row.suggestion??'';
+ const proposed=!!row.proposed&&category===row.suggestion;
+ const canLearn=row.learnable&&(creating||row.confidence!=='low'||category!==row.suggestion);
  return <li className={'category-review-item'+(picker?' selectable':'')}>
   {picker&&<input type="checkbox" className="category-review-select" checked={picker.isSelected(row.eventId)} disabled={busy}
    aria-label={'Include '+row.description+' in Apply selected'} onChange={()=>picker.toggle(row.eventId)}/>}
@@ -103,7 +109,8 @@ function CategoryRow({row,categories,data,selection:picker,open,toggle,busy,conf
     event.preventDefault();
     const fields=new FormData(event.currentTarget);
     if(transfer&&!creating){if(sideChoice)await confirm({eventId:row.eventId,transfer:true,learn:learn&&!('peerId' in sideChoice),...sideChoice});}
-    else await confirm({eventId:row.eventId,learn:row.learnable&&learn,...(creating?{newCategory:String(fields.get('name')??'')}:{category})});
+    else await confirm({eventId:row.eventId,learn:canLearn&&learn,
+     ...(creating?{newCategory:String(fields.get('name')??'')}:proposed?{newCategory:category}:{category})});
    }}>
     <p className="category-review-description">{row.description}</p>
     <div className="category-review-controls">
@@ -115,6 +122,7 @@ function CategoryRow({row,categories,data,selection:picker,open,toggle,busy,conf
        }}>
        <option value="" disabled>Choose category</option>
        {row.transferable&&<option value="transfer">Transfer between accounts</option>}
+       {row.proposed&&row.suggestion&&!categories.includes(row.suggestion)&&<option value={'category:'+row.suggestion}>{row.suggestion} (new category)</option>}
        {categories.map(name=><option key={name} value={'category:'+name}>{name}</option>)}
       </select></label>}
      <div className="category-review-actions">
@@ -125,7 +133,7 @@ function CategoryRow({row,categories,data,selection:picker,open,toggle,busy,conf
     </div>
     {transfer&&!creating&&event&&<TransferSide issue={{account:event.account,missing:outgoing?'destination':'source',candidates:possible?.candidates??[]}}
      accounts={data.accounts.map(account=>account.account)} labelAccount={labelAccount} value={side} onChange={setSide} busy={busy}/>}
-    {(row.learnable||transfer&&!creating)&&<label className="category-learn-toggle"><input type="checkbox" checked={learn} disabled={busy} onChange={event=>setLearn(event.target.checked)}/>
+    {(canLearn||transfer&&!creating)&&<label className="category-learn-toggle"><input type="checkbox" checked={learn} disabled={busy} onChange={event=>setLearn(event.target.checked)}/>
       {transfer&&!creating?'Also apply to matching entries on this account this year':'Use for matching entries'}</label>}
    </form>
   </div>

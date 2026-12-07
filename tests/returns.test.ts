@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {moneyWeightedReturn,timeWeightedReturn} from '../src/lib/returns';
 import {concentration,emergencyFund,monthlySpending} from '../src/lib/health';
+import {evolution} from '../src/lib/evolution';
+import type {Event} from '../src/lib/types';
 
 const point=(day:string,value:string|null,contributions:string)=>({day,value,contributions});
 
@@ -34,6 +36,31 @@ test('money-weighted return weights the result by when money was added',()=>{
   const twr=Number(timeWeightedReturn(series)?.percent),mwr=Number(moneyWeightedReturn(series)?.annualized);
   assert.ok(twr>mwr,`expected TWR ${twr} above MWR ${mwr}`);
   assert.ok(mwr<0);
+});
+
+test('return calculators ignore incomplete observations and reject a money-weighted rate without capital',()=>{
+  const first=point('2026-01-01','100','100');
+  const second=point('2026-01-02','200','100');
+  assert.equal(timeWeightedReturn([{...first,missing:1},second]),null);
+  assert.equal(moneyWeightedReturn([{...first,missing:1},second]),null);
+  assert.equal(timeWeightedReturn([first,{...second,unknownFlows:1}]),null);
+  assert.equal(moneyWeightedReturn([first,{...second,unknownFlows:1}]),null);
+  assert.equal(moneyWeightedReturn([point(first.day,'0','0'),point(second.day,'0','0')]),null);
+  assert.equal(timeWeightedReturn([first,point(second.day,'0','100')])?.percent,'-100.00');
+});
+
+test('portfolio history records a transfer across the selected account boundary as funding',()=>{
+  const initial:Event={id:'open',date:'2026-01-01',account:'portfolio',kind:'DEPOSIT',description:'Opening deposit',
+    symbol:'EUR',assetClass:'cash',quantity:'100',currency:'EUR',gross:'100',fee:'0',valueEur:'100',
+    legs:[{asset:'cash:EUR',quantity:'100'}],sourceIds:[],warnings:[],rawKind:'manual'};
+  const incoming:Event={...initial,id:'in',date:'2026-01-02',kind:'INTERNAL',transfer:{peerId:'out',account:'wallet'}};
+  const outgoing:Event={...incoming,id:'out',account:'wallet',legs:[{asset:'cash:EUR',quantity:'-100'}],
+    transfer:{peerId:'in',account:'portfolio'}};
+  const history=evolution([initial,incoming,outgoing],[],'2026-01-02',2,'portfolio');
+  assert.deepEqual(history.map(({value,contributions})=>[value,contributions]),[['100.00','100.00'],['200.00','200.00']]);
+  assert.equal(timeWeightedReturn(history)?.percent,'0.00');
+  const combined=evolution([initial,incoming,outgoing],[],'2026-01-02',2,'',[],new Set(['portfolio','wallet']));
+  assert.equal(combined.at(-1)?.contributions,'100.00');
 });
 
 test('health checks: concentration, monthly spending and emergency-fund months',()=>{
