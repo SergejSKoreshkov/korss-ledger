@@ -441,3 +441,60 @@ body {font-variant-numeric: tabular-nums;}
 .home-metrics small {color:var(--muted);}
 @media(max-width:1100px) {.home-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:550px) {.home-metrics {grid-template-columns:1fr;}}
+
+.transaction-filters {padding-block:16px;}
+.transaction-filter-grid {display:grid;grid-template-columns:minmax(0,2fr) minmax(88px,.65fr) minmax(0,1.3fr) minmax(0,1fr);gap:var(--field-gap);align-items:end;}
+.transaction-filter-grid :is(input,select) {height:var(--control-height);}
+.transaction-search-field {position:relative;display:block;}
+.transaction-search-field svg {position:absolute;inset-inline-start:12px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none;}
+.transaction-search-field input {padding-inline-start:37px;}
+.transaction-filters .transaction-result-count {margin:9px 0 0;color:var(--muted);font-size:13px;}
+
+.allocation-layout {display:grid;grid-template-columns:minmax(175px,280px) minmax(0,1fr);gap:clamp(16px,4vw,48px);align-items:start;margin:14px 0 20px;}
+.allocation-figure {display:grid;justify-items:center;gap:12px;margin:12px 0 0;}
+.allocation-pie {width:min(100%,250px);aspect-ratio:1;border-radius:50%;outline:1px solid var(--border);}
+.allocation-figure figcaption {display:grid;text-align:center;gap:2px;color:var(--muted);font-size:13px;}
+.allocation-figure figcaption strong {font-size:23px;color:var(--ink);}
+.allocation-breakdown {min-width:0;}
+.allocation-legend {list-style:none;padding:0;margin:0;}
+.allocation-legend li {display:grid;grid-template-columns:9px minmax(0,1fr) minmax(47px,max-content) minmax(65px,max-content);gap:9px;min-height:44px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border);}
+.allocation-swatch {width:9px;height:9px;border-radius:3px;}
+.allocation-name {min-width:0;overflow-wrap:anywhere;}
+.allocation-legend .allocation-name .table-link {width:100%;text-align:left;padding-block:0;}
+.allocation-legend .allocation-name .asset-identity small {text-align:left;margin:0;}
+.allocation-legend li>strong,.allocation-value {text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.allocation-value {color:var(--muted);}
+.allocation-other {margin-top:10px;}
+.allocation-other .allocation-legend li {grid-template-columns:minmax(0,1fr) minmax(47px,max-content) minmax(65px,max-content);}
+
+.category-review .panel-title {margin-bottom:14px;}
+.category-review .panel-title :is(h2,p) {margin:0;}
+.category-review .panel-title p {margin-top:4px;color:var(--muted);font-size:14px;}
+.category-review-empty {display:flex;align-items:center;gap:8px;}
+.category-review-tabs {display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;}
+.category-review-tabs button[aria-pressed=true] {background:var(--selection);color:var(--selection-ink);font-weight:700;}
+.category-review-list {list-style:none;padding:0;margin:0;border-top:1px solid var(--border);}
+.category-review-item {min-width:0;border-bottom:1px solid var(--border);}
+.category-review-toggle {display:grid;width:100%;grid-template-columns:minmax(0,1fr) 155px 16px;justify-content:normal;gap:12px;padding:8px 10px;text-align:left;border:0;border-radius:6px;background:transparent;color:var(--ink);}
+.category-review-toggle[aria-expanded=true] {background:var(--selection);color:var(--selection-ink);}
+.category-review-toggle[aria-expanded=true]>svg {transform:rotate(180deg);}
+.category-review-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.category-review-meta {display:flex;align-items:center;justify-content:flex-end;gap:8px;white-space:nowrap;color:var(--muted);font-size:12px;}
+.category-review-editor {display:grid;gap:12px;padding:12px 10px 15px;}
+.category-review .category-review-description {margin:0;overflow-wrap:anywhere;line-height:1.45;font-size:13px;color:var(--muted);}
+.category-review-controls {display:grid;grid-template-columns:minmax(0,280px) max-content;align-items:end;gap:var(--field-gap);}
+.category-review-actions {display:flex;flex-wrap:wrap;gap:8px;}
+.category-review .category-learn-toggle {justify-self:start;min-height:32px;}
+.category-review-more {margin-top:12px;}
+
+@media(max-width:850px) {
+  .transaction-filter-grid {grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@media(max-width:630px) {
+  .allocation-layout {grid-template-columns:minmax(0,1fr);gap:12px;}
+  .allocation-pie {width:min(65%,210px);}
+  .category-review-toggle {grid-template-columns:minmax(0,1fr) 16px;gap:4px 10px;}
+  .category-review-toggle>svg {grid-column:2;grid-row:1/3;}
+  .category-review-meta {justify-content:flex-start;}
+  .category-review-controls {grid-template-columns:minmax(0,1fr);}
+}

@@ -235,13 +235,30 @@ export default function Workspace({vault}:{vault:ClientVault}){
    {message&&<div role="status" className="notice success"><Check size={18}/>{message}<button onClick={()=>setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
    <div className="page-heading workspace-heading">
     <div><h1>{activeNav?.label}</h1>{descriptions[tab]&&<p>{descriptions[tab]}</p>}</div>
-    {yearViews.includes(tab)&&<label className="period-control">{tab==='taxes'?'Tax year':'Year'}<select value={year} onChange={event=>setYear(Number(event.target.value))}>
+    {tab!=='transactions'&&yearViews.includes(tab)&&<label className="period-control">{tab==='taxes'?'Tax year':'Year'}<select value={year} onChange={event=>setYear(Number(event.target.value))}>
      {[...new Set([...(data?.years||[]),year,Number(today.slice(0,4))])].sort((a,b)=>b-a).map(value=><option key={value}>{value}</option>)}
     </select></label>}
     {tab==='overview'&&<div className="heading-actions"><button onClick={()=>entry('Expense')} disabled={!data}>Add expense</button><button className="primary" onClick={()=>navTo('imports')}>Import statements</button></div>}
     {tab==='assets'&&<button className="primary" onClick={()=>setModal({type:'manual',id:''})}>Add holding</button>}
     {tab==='transactions'&&<button className="primary" onClick={()=>entry('Expense')} disabled={!data}>Add entry</button>}
    </div>
+ {tab==='transactions'&&
+ <section className="panel transaction-filters" aria-label="Transaction filters">
+  <div className="transaction-filter-grid">
+   <label>Search<span className="transaction-search-field"><Search size={17} aria-hidden="true"/><input type="search" aria-label="Search transactions"
+    placeholder="Asset, merchant or transaction" value={search} onChange={event=>{setSearch(event.target.value);setPage(0);}}/></span></label>
+   <label>Year<select value={year} onChange={event=>setYear(Number(event.target.value))}>
+    {[...new Set([...(data?.years??[]),year,Number(today.slice(0,4))])].sort((a,b)=>b-a).map(value=><option key={value}>{value}</option>)}
+   </select></label>
+   <label>Account<select aria-label="Transaction account" value={transactionAccount} onChange={event=>setTransactionAccount(event.target.value)}>
+    <option value="">All accounts</option>{(data?.accounts??[]).map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}
+   </select></label>
+   <label>Sort by<select aria-label="Sort transactions" value={transactionSort} onChange={event=>setTransactionSort(event.target.value as typeof transactionSort)}>
+    <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount">Largest amount</option>
+   </select></label>
+  </div>
+  <p className="transaction-result-count" role="status">{data?events.length.toLocaleString('en-IE')+' '+(events.length===1?'transaction':'transactions'):'Loading transactions…'}</p>
+ </section>}
    {!data||data.year!==dataYear?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
    {tab==='overview'&&<>
     <OverviewHome data={data} today={today} navigate={navTo}/>
@@ -255,11 +272,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    {tab==='reports'&&<ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/>}
  {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} save={(path,body)=>action(()=>api(path,body))}/>}
  {tab==='assets'&&<>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
- {tab==='transactions'&&<><div className="toolbar"><label className="search"><Search size={17}/><input aria-label="Search transactions" placeholder="Search asset, merchant or transaction…" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label><select aria-label="Transaction account" value={transactionAccount} onChange={event=>setTransactionAccount(event.target.value)}>
- <option value="">All accounts</option>{data.accounts.map(account=><option key={account.account} value={account.account}>{account.displayName||accountName(account.account)}</option>)}</select>
- <select aria-label="Sort transactions" value={transactionSort} onChange={event=>setTransactionSort(event.target.value as typeof transactionSort)}>
- <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount">Largest amount</option></select>
- <span>{events.length} transactions</span></div>
+ {tab==='transactions'&&<>
  <section className="panel table-wrap"><table className="responsive-records">
  <thead><tr><th>Date</th><th>Transaction</th><th>Account</th><th>Category</th><th>Asset</th><th>Quantity</th><th>Amount</th><th>Status</th></tr></thead>
  <tbody>{events.slice(page*50,page*50+50).map(event=>{
