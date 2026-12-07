@@ -39,7 +39,7 @@ export function Portfolio({data,lookup,account,setAccount,edit,openEvent}:Props)
     <div><small>Top three combined</small><strong>{largest?instruments.slice(0,3).reduce((n,p)=>n+p.percent,0).toFixed(1)+'%':'—'}</strong><small>Of positive priced holdings</small></div>
     <div><small>Price coverage</small><strong>{positions.length-missing.length} / {positions.length}</strong><small>Positions with valuations</small></div></div>
     <div className="balance-title"><h3>Current allocation</h3><select aria-label="Group allocation" value={grouping} onChange={e=>setGrouping(e.target.value as Grouping)}><option value="instrument">By instrument</option><option value="account">By account</option><option value="class">By asset class</option></select></div>
-    <AllocationPie ranking={ranking} grouping={grouping} lookup={lookup} accountLabel={accountLabel} inspect={inspect}/>
+    <AllocationPie key={grouping+'|'+account} ranking={ranking} grouping={grouping} lookup={lookup} accountLabel={accountLabel} inspect={inspect}/>
     {!!(missing.length+negatives.length)&&<details><summary>Valuation checks · {missing.length} unpriced, {negatives.length} negative balances</summary>
     {missing.map(p=><button key={p.account+p.key} onClick={()=>edit(p.key)}>Set price · {name(p.key)} · {accountLabel(p.account)}</button>)}
     {negatives.map(p=><button key={p.account+p.key} onClick={()=>{setAccount(p.account);inspect(p.key);}}>Inspect negative balance · {name(p.key)} · {accountLabel(p.account)}</button>)}</details>}
@@ -55,45 +55,66 @@ export function Portfolio({data,lookup,account,setAccount,edit,openEvent}:Props)
 const sliceColors=['#16877a','#426bb3','#8860a8','#bd6e40','#517d48','#b14b74','#9d8028','#8a99a3'];
 const assetClasses:Record<string,string>={stock:'Stocks',fund:'Funds',bond:'Bonds',metal:'Metals',crypto:'Crypto',cash:'Cash'};
 
+function piePoint(percent:number){
+ const angle=percent/100*2*Math.PI-Math.PI/2;
+ return [120+115*Math.cos(angle),120+115*Math.sin(angle)].join(' ');
+}
+
 function AllocationPie({ranking,grouping,lookup,accountLabel,inspect}:{
   ranking:ReturnType<typeof exposure>;grouping:Grouping;lookup:AssetLookup;accountLabel:(key:string)=>string;inspect:(key:string)=>void;
 }){
+ const [selected,setSelected]=useState<string|null>(null);
+ const [hovered,setHovered]=useState<string|null>(null);
  const total=ranking.reduce((sum,row)=>sum.plus(row.value),D(0));
  if(total.isZero())return <p>Allocation appears when holdings have positive market values.</p>;
  const largest=ranking.slice(0,ranking.length>sliceColors.length?sliceColors.length-1:sliceColors.length);
  const remainder=ranking.slice(largest.length);
- const slices=largest.map((row,index)=>({...row,color:sliceColors[index],other:false}));
+ const slices=largest.map((row,index)=>({...row,color:sliceColors[index],other:false,id:'group:'+row.key}));
  if(remainder.length){
   const value=remainder.reduce((sum,row)=>sum.plus(row.value),D(0));
-  slices.push({key:'',other:true,value:value.toFixed(2),percent:value.div(total).mul(100).toNumber(),color:sliceColors.at(-1)!});
+  slices.push({key:'',id:'other',other:true,value:value.toFixed(2),percent:value.div(total).mul(100).toNumber(),color:sliceColors.at(-1)!});
+ }
+ const active=slices.find(slice=>slice.id===hovered)??slices.find(slice=>slice.id===selected);
+ const label=(key:string)=>grouping==='instrument'?lookup(key).name:grouping==='account'?accountLabel(key):assetClasses[key]??key;
+ const name=(slice:typeof slices[number])=>slice.other?'Other ('+remainder.length+')':label(slice.key);
+ function select(slice:typeof slices[number]){
+  setSelected(selected===slice.id?null:slice.id);
+  if(grouping==='instrument'&&!slice.other&&selected!==slice.id)inspect(slice.key);
  }
  let start=0;
- const segments=slices.map((slice,index)=>{
-  const end=index===slices.length-1?100:Math.min(100,start+slice.percent);
-  const segment=slice.color+' '+start+'% '+end+'%';
-  start=end;
-  return segment;
- });
- const label=(key:string)=>grouping==='account'?accountLabel(key):assetClasses[key]??key;
  return <div className="allocation-layout">
   <figure className="allocation-figure">
-   <div role="img" aria-label="Allocation pie chart. The legend lists the percentage and value of each slice."
-    className="allocation-pie" style={{backgroundImage:'conic-gradient('+segments.join(',')+')'}}/>
-   <figcaption><strong>{euro(total.toNumber())}</strong><span>Positive priced holdings</span></figcaption>
+   <svg viewBox="0 0 240 240" className="allocation-pie" aria-hidden="true" focusable="false" onPointerLeave={()=>setHovered(null)}>
+    {slices.map((slice,index)=>{
+     const end=index===slices.length-1?100:Math.min(100,start+slice.percent);
+     const path='M120 120 L'+piePoint(start)+' A115 115 0 '+(end-start>50?1:0)+' 1 '+piePoint(end)+' Z';
+     start=end;
+     const props={className:'allocation-slice',fill:slice.color,'data-dimmed':!!active&&active.id!==slice.id,
+      onPointerEnter:(event:React.PointerEvent)=>{if(event.pointerType==='mouse')setHovered(slice.id);},onClick:()=>select(slice)};
+     const title=<title>{name(slice)} · {slice.percent.toFixed(1)}% · {euro(Number(slice.value))}</title>;
+     return slices.length===1?<circle key={slice.id} cx="120" cy="120" r="115" {...props}>{title}</circle>
+      :<path key={slice.id} d={path} {...props}>{title}</path>;
+    })}
+   </svg>
+   <figcaption className="allocation-readout">
+    <strong>{euro(active?Number(active.value):total.toNumber())}</strong>
+    <span>{active?name(active)+' · '+active.percent.toFixed(1)+'%':'Positive priced holdings'}</span>
+   </figcaption>
   </figure>
   <div className="allocation-breakdown">
-   <ul className="allocation-legend">{slices.map(slice=>{
-    return <li key={slice.other?'other':'group:'+slice.key}>
+   <ul className="allocation-legend" aria-label="Allocation slices">{slices.map(slice=><li key={slice.id}>
+    <button type="button" className="allocation-legend-button" aria-pressed={selected===slice.id}
+     onPointerEnter={event=>{if(event.pointerType==='mouse')setHovered(slice.id);}} onPointerLeave={()=>setHovered(null)}
+     onFocus={()=>setHovered(slice.id)} onBlur={()=>setHovered(null)} onClick={()=>select(slice)}>
      <span className="allocation-swatch" aria-hidden="true" style={{background:slice.color}}/>
-     <span className="allocation-name">{slice.other?'Other ('+remainder.length+')':grouping==='instrument'?
-      <button className="table-link" onClick={()=>inspect(slice.key)}><AssetLabel assetKey={slice.key} lookup={lookup}/></button>:label(slice.key)}</span>
+     <span className="allocation-name">{grouping==='instrument'&&!slice.other?<AssetLabel assetKey={slice.key} lookup={lookup}/>:name(slice)}</span>
      <strong>{slice.percent.toFixed(1)}%</strong><span className="allocation-value">{euro(Number(slice.value))}</span>
-    </li>;
-   })}</ul>
-   {remainder.length>0&&<details className="allocation-other">
+    </button>
+   </li>)}</ul>
+   {remainder.length>0&&<details className="allocation-other" open={selected==='other'||undefined}>
     <summary>Show holdings in Other</summary>
     <ul className="allocation-legend">{remainder.map(row=><li key={row.key}>
-     <span className="allocation-name">{grouping==='instrument'?<button className="table-link" onClick={()=>inspect(row.key)}>{lookup(row.key).name}</button>:label(row.key)}</span>
+     <span className="allocation-name">{grouping==='instrument'?<button className="table-link" onClick={()=>inspect(row.key)}>{label(row.key)}</button>:label(row.key)}</span>
      <strong>{row.percent.toFixed(1)}%</strong><span className="allocation-value">{euro(Number(row.value))}</span>
     </li>)}</ul>
    </details>}

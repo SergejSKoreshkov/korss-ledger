@@ -1,5 +1,6 @@
 'use client';
-import {useMemo,useState} from 'react';
+import {useMemo,useRef,useState} from 'react';
+import {FileSpreadsheet,FolderOpen,Plus} from 'lucide-react';
 import {parseStatement} from '@/lib/parser';
 import {baseProfile,builtinStatementProfiles,fieldsFor,readStatementTable,statementInputFor,type ProfileConfig,type StatementProfile} from '@/lib/statement-profiles';
 import {safeStatementColumns} from '@/lib/statement-profile-ai';
@@ -21,45 +22,78 @@ const normalize=(value:string)=>value.trim().toLowerCase();
 export function StatementProfiles({vault,profiles,file,scope,busy,close,stage,reload}:Props){
  const [template,setTemplate]=useState<StatementProfile|null>(null);
  const [sample,setSample]=useState<MappingFile|null>(null);
+ const [picking,setPicking]=useState(false);
+ const [working,setWorking]=useState(false);
  const [error,setError]=useState('');
+ const input=useRef<HTMLInputElement>(null);
  const selectedFile=file??sample;
- function pick(profile:StatementProfile){setTemplate(profile);setSample(null);setError('');}
- return <section className="panel">
-  <h2>Statement profiles</h2>
-  <p>Approved profiles map matching statements automatically. Each import still has a preview.</p>
-  <details><summary>Built-in profiles</summary>
-   <ul>{builtinStatementProfiles.map(profile=><li key={profile.id}>
-    <details><summary>{profile.name}</summary><p>{profile.headers.join(', ')}{profile.filenamePrefix?' · Filename starts with '+profile.filenamePrefix:''}</p>
-     <button type="button" disabled={busy} onClick={()=>pick(profile)}>Customize {profile.name}</button></details>
-   </li>)}</ul>
-  </details>
-  {profiles.length>0&&<div className="compact-list">{profiles.map(profile=><div key={profile.id}>
-   <strong>{profile.name}</strong> · {profile.input.toUpperCase()} · version {profile.version}{' '}
-   <button type="button" disabled={busy} onClick={()=>pick(profile)}>Edit</button>{' '}
-   <button type="button" disabled={busy} onClick={async()=>{
-    try{
-     await vault.update(workspace=>{workspace.statementProfiles=(workspace.statementProfiles??[]).filter(item=>item.id!==profile.id);});
-     if(template?.id===profile.id){setTemplate(null);setSample(null);}
-     await reload();
-    }catch(error){setError((error as Error).message);}
-   }}>Remove profile</button>
-  </div>)}</div>}
-  {template&&!selectedFile&&<label>Choose an example for {template.name}<input type="file" accept=".csv,.xls,.xlsx,.json" disabled={busy}
+ function pick(profile:StatementProfile|null){
+  setTemplate(profile);setSample(null);setPicking(true);setError('');input.current?.click();
+ }
+ function reset(){setSample(null);setTemplate(null);setPicking(false);setError('');}
+ async function remove(profile:StatementProfile){
+  if(!window.confirm('Remove '+profile.name+' from automatic statement matching?'))return;
+  setWorking(true);setError('');
+  try{
+   await vault.update(workspace=>{workspace.statementProfiles=(workspace.statementProfiles??[]).filter(item=>item.id!==profile.id);});
+   if(template?.id===profile.id)reset();
+   await reload();
+  }catch(error){setError((error as Error).message);}
+  finally{setWorking(false);}
+ }
+ function list(items:StatementProfile[],builtIn:boolean){
+  return <ul className="statement-profile-list">{items.map(profile=><li key={profile.id}>
+   <div className="statement-profile-row">
+    <FileSpreadsheet size={19} aria-hidden="true"/>
+    <div><strong>{profile.name}</strong><small>{profile.input.toUpperCase()} · {builtIn?'Built-in':'Version '+profile.version}</small></div>
+    <div className="statement-profile-actions">
+     <button type="button" disabled={busy||working||!!selectedFile} aria-label={(builtIn?'Customize ':'Edit ')+profile.name} onClick={()=>pick(profile)}>{builtIn?'Customize':'Edit'}</button>
+     {!builtIn&&<button type="button" disabled={busy||working||!!selectedFile} aria-label={'Remove '+profile.name} onClick={()=>void remove(profile)}>Remove</button>}
+    </div>
+   </div>
+   <details className="statement-profile-rules"><summary>Matching rules</summary>
+    {profile.filenamePrefix&&<p>Filename starts with <code>{profile.filenamePrefix}</code></p>}
+    <ul className="statement-profile-columns" aria-label="Recognized columns">{profile.headers.map((header,index)=><li key={index}>{header}</li>)}</ul>
+   </details>
+  </li>)}</ul>;
+ }
+ return <section className="panel statement-profiles" aria-labelledby="statement-profiles-title">
+  <div className="panel-title statement-profiles-heading">
+   <div><h2 id="statement-profiles-title">Statement profiles</h2><p>Approved profiles detect matching files. Every import still gets a preview.</p></div>
+   <button type="button" className="primary" disabled={busy||working||!!selectedFile} onClick={()=>pick(null)}><Plus size={17} aria-hidden="true"/>New profile</button>
+  </div>
+  <input hidden ref={input} type="file" accept=".csv,.xls,.xlsx,.json" aria-label="Example statement"
    onChange={async event=>{
     const value=event.currentTarget.files?.[0];
+    event.currentTarget.value='';
     if(!value)return;
+    setWorking(true);setError('');
     try{
      if(value.size>15*1024*1024)throw Error('Maximum upload size is 15 MB.');
      setSample({filename:value.name,bytes:new Uint8Array(await value.arrayBuffer()),scope});
     }catch(error){setError((error as Error).message);}
-   }}/></label>}
-  {error&&<p role="alert">{error}</p>}
+    finally{setWorking(false);}
+   }}/>
+  {error&&<p role="alert" className="notice error">{error}</p>}
+  {picking&&!selectedFile&&<div className="statement-profile-picker">
+   <div><strong>{template?'Example for '+template.name:'Add a statement example'}</strong><small>CSV, XLS, XLSX or JSON · up to 15 MB</small></div>
+   <div className="statement-profile-actions">
+    <button type="button" disabled={busy||working} onClick={()=>input.current?.click()}><FolderOpen size={16} aria-hidden="true"/>Choose file</button>
+    <button type="button" disabled={working} onClick={reset}>Cancel</button>
+   </div>
+  </div>}
   {selectedFile&&<MappingEditor key={selectedFile.filename+'|'+(template?.id??'')} file={selectedFile} profiles={profiles} template={template}
-   vault={vault} close={()=>{setSample(null);setTemplate(null);close();}} stage={async(preview,filename)=>{
-    stage(preview,filename);
-    setSample(null);setTemplate(null);close();
-    await reload();
+   vault={vault} close={()=>{reset();close();}} stage={async(preview,filename)=>{
+    stage(preview,filename);reset();close();await reload();
    }}/>}
+  <div className="statement-profile-groups">
+   <section aria-label="Your profiles"><h3>Your profiles <span className="badge">{profiles.length}</span></h3>
+    {profiles.length?list(profiles,false):<p>Profiles you approve will appear here.</p>}
+   </section>
+   <section aria-label="Built-in profiles"><h3>Built-in profiles <span className="badge">{builtinStatementProfiles.length}</span></h3>
+    {list(builtinStatementProfiles,true)}
+   </section>
+  </div>
  </section>;
 }
 
@@ -127,12 +161,13 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
   });
   setPreview(value);
  }
- return <div className="import-preview">
-  <h3>Map {file.filename}</h3>
+ return <section className="statement-mapper" aria-label="Statement mapping">
+  <div className="panel-title"><div><h3>Map statement</h3><span className="statement-mapper-file">{file.filename}</span></div>
+   <button type="button" disabled={busy} onClick={close}>Close mapping</button></div>
   {file.reason&&<p>{file.reason}</p>}
   <fieldset disabled={busy}>
-   <legend>File layout</legend>
-   <div className="section-controls">
+   <legend>File setup</legend>
+   <div className="statement-mapper-grid">
     <label>Start from<select value={selected} onChange={event=>{
      const id=event.target.value;setSelected(id);
      setConfig(startConfig(file,[...builtinStatementProfiles,...profiles].find(item=>item.id===id)??null));setPreview(null);
@@ -148,11 +183,11 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
     {config.input==='json'?<label>JSON record path (optional)<input value={config.recordPath.join('.')} placeholder="data.transactions" onChange={event=>update({recordPath:event.target.value?event.target.value.split('.'):[]})}/></label>:
      <label>Header row<input type="number" min={1} max={51} value={config.headerRow+1} onChange={event=>update({headerRow:Math.max(0,Number(event.target.value)-1)})}/></label>}
    </div>
-   {layout.error&&<p role="alert">{layout.error}</p>}
-   {layout.table&&<>
-    <button type="button" onClick={()=>void run(ai)}>Suggest mapping with AI</button>
-    <p><small>Sends selected column names and inferred types to OpenAI.</small></p>
-    {bank&&<div className="section-controls">
+  </fieldset>
+  {layout.error&&<p role="alert" className="notice error">{layout.error}</p>}
+  {layout.table&&<fieldset disabled={busy}>
+   <legend>Column mapping</legend>
+    {bank&&<div className="statement-mapper-grid">
      <label>Dates<select value={config.mapping.dateStyle} onChange={event=>mapping({dateStyle:event.target.value as ProfileConfig['mapping']['dateStyle']})}>
       <option value="iso">Year–month–day</option><option value="dmy">Day–month–year</option><option value="mdy">Month–day–year</option></select></label>
      <label>Amount layout<select value={config.mapping.amountStyle} onChange={event=>mapping({amountStyle:event.target.value as ProfileConfig['mapping']['amountStyle']})}>
@@ -173,16 +208,19 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
        return {value,kind:(kind??'') as 'transfer'|'expense'|'income'|'refund'};
       })})}/><small>One per line. Use transfer, expense, income or refund.</small></label>}
     </div>}
-    <div className="form-grid">{fieldsFor(config.target).filter(field=>!bank||
+    <div className="statement-mapper-grid statement-map-fields">{fieldsFor(config.target).filter(field=>!bank||
      (field==='Debit'||field==='Credit'?config.mapping.amountStyle==='split':field==='Amount'?config.mapping.amountStyle!=='split':field==='Direction'?config.mapping.amountStyle==='direction':true)).map(field=>
      <label key={field}>{field}<select value={config.mapping.fields.find(item=>item.field===field)?.column??''} onChange={event=>{
       const column=event.target.value;mapping({fields:[...config.mapping.fields.filter(item=>item.field!==field),...(column?[{field,column}]:[])]});
      }}><option value="">Choose source column</option>{layout.table!.headers.filter(Boolean).map((header,index)=><option key={index}>{header}</option>)}</select></label>)}</div>
-    <button type="button" onClick={()=>void run(review)}>Preview mapping</button>
-   </>}
-  </fieldset>
-  {error&&<p role="alert">{error}</p>}
-  {preview&&<>
+    <div className="statement-profile-actions">
+     <button type="button" onClick={()=>void run(ai)}>Suggest mapping with AI</button>
+     <button type="button" className="primary" onClick={()=>void run(review)}>Preview mapping</button>
+    </div>
+    <p className="statement-ai-note">AI suggestions send selected column names and inferred types to OpenAI.</p>
+  </fieldset>}
+  {error&&<p role="alert" className="notice error">{error}</p>}
+  {preview&&<section className="statement-map-preview" aria-label="Mapping preview">
    <h4>Review converted rows</h4>
    <p>{String(preview.summary.added??0)} new rows · {String(preview.summary.duplicates??0)} duplicates</p>
    {Array.isArray(preview.summary.warnings)&&(preview.summary.warnings as string[]).map((warning,index)=><p key={index}>{warning}</p>)}
@@ -197,7 +235,6 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
      profiles.some(item=>item.id===selected)?selected:undefined));
     await stage(result,file.filename);
    })}>Approve profile</button>
-  </>}
-  <button type="button" disabled={busy} onClick={close}>Close mapping</button>
- </div>;
+  </section>}
+ </section>;
 }
