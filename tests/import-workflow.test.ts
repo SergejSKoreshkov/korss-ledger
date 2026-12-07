@@ -8,7 +8,7 @@ import {taxDate} from '../src/lib/money';
 import {shiftDay} from '../src/lib/price-history';
 import {planMarkets} from '../src/lib/market-sync';
 import {categoryAiRequest,sanitizeCategorySuggestions} from '../src/lib/category-ai';
-import {analyzeCategories,generateCategoryAlias} from '../src/lib/category-ai-client';
+import {analyzeCategories} from '../src/lib/category-ai-client';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -84,47 +84,86 @@ test('only accepts requested AI matches and safe aliases; unfamiliar labels stay
   workspace.categorySuggestions=Object.fromEntries(result.map(item=>[item.direction+'|'+item.merchant,item]));
   const resolved=state(workspace,2026);
   assert.equal(resolved.expenses.rows.find(row=>row.description.startsWith('Electra'))?.pendingCategory,true);
-  assert.equal(resolved.pendingCategories.find(group=>group.direction==='spending'&&group.description.startsWith('Electra'))?.suggestion,'Subscriptions');
-  assert.equal(resolved.pendingCategories.find(group=>group.direction==='income')?.suggestion,'Salary');
+  assert.equal(resolved.aiReviewedCategories.find(group=>group.direction==='spending'&&group.description.startsWith('Electra'))?.category,'Subscriptions');
+  assert.equal(resolved.aiReviewedCategories.find(group=>group.direction==='income')?.category,'Salary');
   assert(resolved.pendingCategories.some(group=>group.description.includes('Personal memo')));
 });
 
-test('AI review advances past partial batches and confirmed matchers update historical and future entries',async context=>{
+test('AI scans all years in one action and stages the results until Apply all',async context=>{
   const {workspace,api,add,vault}=fixture();
   workspace.categoryAiEnabled=true;
   const header='Date,Description,Amount,Currency,Merchant\n';
   const merchants=Array.from('abcdefghijklmnopq',letter=>'Tessel '+letter);
   add('bank.csv',header+merchants.map((merchant,index)=>`2026-03-${String(index+1).padStart(2,'0')},${merchant},-3,EUR,${merchant}`).join('\n')+
-    '\n2025-02-01,Arden North Services,20,EUR,Arden North Services\n2026-02-01,Arden North Studio,40,EUR,Arden North Studio\n');
+    '\n2025-02-01,Arden North · invoice,20,EUR,Arden North\n2026-02-01,Arden North · invoice,40,EUR,Arden North\n');
   const calls:string[][]=[];
+  const progress:number[][]=[];
   context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
     const {entries,purpose}=categoryAiRequest.parse(JSON.parse(String(options?.body)));
     assert.equal(purpose,'classify');
     calls.push(entries.map(entry=>entry.merchant));
-    const match=entries[0];
-    return Response.json([{...match,category:match.direction==='income'?'Sale':'Shopping',confidence:'high',
-      alias:match.direction==='income'?'arden north':null}]);
+    return Response.json(entries.filter((entry,index)=>index===0||entry.direction==='income').map(entry=>({
+      ...entry,category:entry.direction==='income'?'Sale':'Shopping',confidence:'high',alias:null
+    })));
   });
-  assert.equal(await analyzeCategories(vault,2026,'spending'),16);
-  const first=state(workspace,2026);
-  const spending=first.pendingCategories.find(row=>row.suggestion==='Shopping')!;
-  await api('category/confirm?year=2026',{eventId:spending.eventId,category:'Shopping',learn:true});
-  assert.equal(await analyzeCategories(vault,2026,'spending'),1);
-  assert.equal(await analyzeCategories(vault,2026,'spending'),0);
-  assert.equal(await analyzeCategories(vault,2026,'income'),1);
-  assert.deepEqual(calls.map(batch=>batch.length),[16,1,1]);
+  assert.equal(await analyzeCategories(vault,2026,(done,total)=>progress.push([done,total])),18);
+  assert.equal(await analyzeCategories(vault,2026),0);
+  assert.deepEqual(calls.map(batch=>batch.length),[16,2]);
+  assert.deepEqual(progress,[[0,18],[16,18],[18,18]]);
   assert.equal(new Set(calls.flat()).size,18);
-  const current=state(workspace,2026);
-  const income=current.pendingCategories.find(row=>row.suggestion==='Sale')!;
-  const alias=await generateCategoryAlias(vault,current,income.eventId,'Sale');
-  assert.equal(alias,'arden north');
-  await api('category/confirm?year=2026',{eventId:income.eventId,category:'Sale',alias,learn:true});
+  const review=state(workspace,2026);
+  assert.equal(review.pendingCategories.length,15);
+  assert.equal(review.aiReviewedCategories.length,3);
+  assert.equal(review.aiReviewedCategories.reduce((total,row)=>total+row.eventIds.length,0),4);
+  assert.equal(workspace.rules.length,0);
+  assert.equal(state(workspace,2025).income.rows[0].pendingCategory,true);
+  await assert.rejects(api('category/apply-ai?year=2026',{version:'a'.repeat(64)}),/changed/);
+  assert.deepEqual(await api('category/apply-ai?year=2026',{version:review.aiReviewVersion}),{applied:4});
+  assert.equal(state(workspace,2026).aiReviewedCategories.length,0);
   assert.deepEqual(state(workspace,2025).income.categories,[{name:'Sale',total:'20.00'}]);
-  add('new-bank.csv',header+'2026-03-19,Arden North Works,60,EUR,Arden North Works\n');
+  add('new-bank.csv',header+'2026-03-19,Arden North · another invoice,60,EUR,Arden North\n');
   assert.deepEqual(state(workspace,2026).income.categories,[{name:'Sale',total:'100.00'}]);
-  await api('categories/rule',{contains:'arden north',category:'Grants',direction:'income',matchMode:'merchant'});
+  await api('categories/rule',{contains:'arden north',category:'Grants',direction:'income',matchMode:'identity'});
   assert.deepEqual(state(workspace,2026).income.categories,[{name:'Grants',total:'100.00'}]);
   assert.deepEqual(state(workspace,2025).income.categories,[{name:'Grants',total:'20.00'}]);
+});
+
+test('AI review keeps completed suggestions when a request fails and resumes with the unprocessed names',async context=>{
+  const {workspace,add,vault}=fixture();
+  workspace.categoryAiEnabled=true;
+  add('bank.csv','Date,Description,Amount,Currency,Merchant\n'+Array.from('abcdefghijklmnopq',letter=>
+    `2026-01-03,Tessel ${letter},-3,EUR,Tessel ${letter}`).join('\n'));
+  const calls:string[][]=[];
+  context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
+    const {entries}=categoryAiRequest.parse(JSON.parse(String(options?.body)));
+    calls.push(entries.map(entry=>entry.merchant));
+    if(calls.length===2)return new Response(null,{status:429});
+    return Response.json(entries.map(entry=>({...entry,category:'Shopping',confidence:'high',alias:null})));
+  });
+  await assert.rejects(analyzeCategories(vault,2026),/daily AI matching limit/);
+  assert.equal(state(workspace,2026).aiReviewedCategories.length,16);
+  assert.equal(await analyzeCategories(vault,2026),1);
+  assert.deepEqual(calls.at(-1),calls[1]);
+  assert.equal(state(workspace,2026).aiReviewedCategories.length,17);
+});
+
+test('bulk application retains conflicting suggestions as individual assignments and keeps manual overrides',async()=>{
+  const {workspace,api,add}=fixture();
+  add('bank.csv','Date,Description,Amount,Currency,Merchant\n'+
+    '2026-01-03,Unified Pay · grocery,-3,EUR,Box Shop\n2026-01-04,Unified Pay · cafe,-5,EUR,Fork Cafe\n'+
+    '2026-01-05,Unified Pay · one off,-2,EUR,Box Shop\n');
+  workspace.categorySuggestions={
+    'spending|box shop':{direction:'spending',merchant:'box shop',category:'Groceries',confidence:'high',alias:null},
+    'spending|fork cafe':{direction:'spending',merchant:'fork cafe',category:'Dining',confidence:'high',alias:null}
+  };
+  const initial=state(workspace,2026);
+  const manual=initial.events.find(event=>event.description.endsWith('one off'))!;
+  await api('category/confirm?year=2026',{eventId:manual.id,category:'Other',learn:false});
+  await assert.rejects(api('category/apply-ai?year=2026',{version:initial.aiReviewVersion}),/changed/);
+  await api('category/apply-ai?year=2026',{version:state(workspace,2026).aiReviewVersion});
+  const result=state(workspace,2026);
+  assert.equal(workspace.rules.length,0);
+  assert.deepEqual(result.expenses.rows.map(row=>row.category),['Groceries','Dining','Other']);
 });
 
 test('imports named positions and dated prices without creating buys or duplicating holdings',()=>{

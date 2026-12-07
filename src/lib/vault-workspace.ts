@@ -668,7 +668,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   const candidatesSeen=new Set<string>();
   const categoryHints:Record<string,string>={};
   const pendingYears=new Map<number,number>();
-  const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;suggestion:string|null;learnable:boolean;transferable:boolean}>();
+  const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;learnable:boolean;transferable:boolean}>();
+  const aiReviewed=new Map<string,{direction:CategoryDirection;description:string;category:string;eventIds:string[];learnable:boolean;transferable:boolean}>();
   const sourceRows=transferSourceRows(workspace);
   for(const event of [...events].reverse()){
     const direction=budgetDirection(event);
@@ -682,24 +683,33 @@ export function state(workspace: VaultWorkspace, year: number) {
     if(budgetCategory(event,overrides,rules))continue;
     const suggestion=saved?.category&&categoryChoices[direction].includes(saved.category)?saved.category:null;
     const categoryYear=Number(taxDate(event.date).slice(0,4));
-    if(categoryYear===year&&merchant&&key&&!saved&&!candidatesSeen.has(key)){
+    if(merchant&&key&&!saved&&!candidatesSeen.has(key)){
       candidatesSeen.add(key);
       categoryCandidates.push({direction,merchant});
     }
     pendingYears.set(categoryYear,(pendingYears.get(categoryYear)??0)+1);
-    if(categoryYear!==year)continue;
     const identity=reusableMerchant(event.description);
     const group=direction+'|'+(identity||event.id);
+    if(suggestion){
+      const suggestedGroup=JSON.stringify([group,suggestion]);
+      const prior=aiReviewed.get(suggestedGroup);
+      if(prior)prior.eventIds.push(event.id);
+      else aiReviewed.set(suggestedGroup,{direction,description:event.description,category:suggestion,eventIds:[event.id],
+        learnable:!!identity,transferable:canConfirmCashTransfer(event)});
+      continue;
+    }
+    if(categoryYear!==year)continue;
     const prior=pending.get(group);
-    if(prior&&(!suggestion||prior.suggestion))prior.count++;
-    else pending.set(group,{eventId:event.id,description:event.description,direction,count:(prior?.count??0)+1,
-      suggestion,learnable:!!identity,transferable:canConfirmCashTransfer(event)});
+    if(prior)prior.count++;
+    else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,
+      learnable:!!identity,transferable:canConfirmCashTransfer(event)});
   }
   const expenses=expenseSummary(events,year,overrides,rules);
   const income=incomeSummary(events,year,overrides,rules,verifiedFx);
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
+  const aiReviewedCategories=[...aiReviewed.values()];
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
@@ -710,6 +720,8 @@ export function state(workspace: VaultWorkspace, year: number) {
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)
     ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
     pendingCategories:[...pending.values()],
+    aiReviewedCategories,
+    aiReviewVersion:hash(JSON.stringify(aiReviewedCategories)),
     pendingCategoryYears:[...pendingYears].sort(([a],[b])=>b-a).map(([year,count])=>({year,count})),
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}

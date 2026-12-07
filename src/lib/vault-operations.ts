@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {csv} from './csv';
 import {budgetCategory,budgetDirection,categoryMatchText} from './engine';
 import {canConfirmCashTransfer} from './transfer-routes';
-import {merchantIdentity,reusableMerchant,validLearnedAlias} from './category-matching';
+import {merchantIdentity,reusableMerchant,validLearnedAlias,type CategoryDirection} from './category-matching';
 import {openAiApiKey} from './category-ai';
 import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evolution';
 import {D,taxDate} from './money';
@@ -15,6 +15,17 @@ import {commitImport, defaultAccount, defaultAsset, deleteImport, record, replac
 
 const decimal = z.string().regex(/^\d+(\.\d{1,30})?$/);
 const accountName = z.string().trim().min(1).max(100);
+
+function learnCategoryRule(workspace:VaultWorkspace,direction:CategoryDirection,category:string,identity:string,alias?:string|null){
+  const existingRule=(contains:string)=>workspace.rules.find(item=>(item.direction??'spending')===direction&&
+    categoryMatchText(item.contains)===contains);
+  const choice=alias&&alias!==identity?{contains:alias,matchMode:'merchant' as const}:{contains:identity,matchMode:'identity' as const};
+  const existingChoice=existingRule(choice.contains);
+  const rule=existingChoice&&existingChoice.category!==category?{contains:identity,matchMode:'identity' as const}:choice;
+  const prior=existingRule(rule.contains);
+  if(!prior)workspace.rules.push({id:crypto.randomUUID(),...rule,category,direction});
+  else if(prior.matchMode==='identity')prior.category=category;
+}
 
 export function workspaceActions(vault: ClientVault) {
   return async function api(route: string, input?: unknown, method = 'POST') {
@@ -156,6 +167,34 @@ export function workspaceActions(vault: ClientVault) {
         ];
         record(workspace,'category.transfer',{eventId,count:ids.size});
         return {count:ids.size};
+      } else if (path==='category/apply-ai') {
+        const {version}=z.strictObject({version:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+        const data=state(workspace,year);
+        if(version!==data.aiReviewVersion)throw Error('AI-reviewed categories changed. Check the refreshed list and try again.');
+        const identities=new Map<string,string|null>();
+        for(const row of data.aiReviewedCategories){
+          const identity=reusableMerchant(row.description);
+          if(!identity)continue;
+          const key=row.direction+'|'+identity;
+          identities.set(key,identities.has(key)?null:row.category);
+        }
+        for(const row of data.aiReviewedCategories){
+          const identity=reusableMerchant(row.description);
+          if(identity&&identities.get(row.direction+'|'+identity)===row.category){
+            learnCategoryRule(workspace,row.direction,row.category,identity);
+          }
+        }
+        const events=new Map(data.events.map(event=>[event.id,event]));
+        let applied=0;
+        for(const row of data.aiReviewedCategories){
+          for(const eventId of row.eventIds){
+            const event=events.get(eventId)!;
+            if(budgetCategory(event,{},workspace.rules)!==row.category)workspace.categories.push({eventId,category:row.category});
+            applied++;
+          }
+        }
+        if(applied)record(workspace,'category.apply-ai',{count:applied});
+        return {applied};
       } else if (path==='category/confirm') {
         const {eventId,category,newCategory,alias,learn}=z.strictObject({
           eventId:z.string().min(1),category:z.string().trim().min(1).max(60).optional(),
@@ -176,14 +215,7 @@ export function workspaceActions(vault: ClientVault) {
         if(identity&&learn){
           const hint=data.categoryHints[eventId];
           const phrase=alias&&hint&&validLearnedAlias(hint,alias)&&(' '+merchantIdentity(event.description)+' ').includes(' '+alias+' ')?alias:null;
-          const choice=phrase&&phrase!==identity?{contains:phrase,matchMode:'merchant' as const}:{contains:identity,matchMode:'identity' as const};
-          const existingRule=(contains:string)=>workspace.rules.find(item=>(item.direction??'spending')===direction&&
-            categoryMatchText(item.contains)===contains);
-          const existingChoice=existingRule(choice.contains);
-          const rule=existingChoice&&existingChoice.category!==selected?{contains:identity,matchMode:'identity' as const}:choice;
-          const prior=existingRule(rule.contains);
-          if(!prior)workspace.rules.push({id:crypto.randomUUID(),...rule,category:selected,direction});
-          else if(prior.matchMode==='identity')prior.category=selected;
+          learnCategoryRule(workspace,direction,selected,identity,phrase);
         }
         if(identity&&learn&&budgetCategory(event,{},workspace.rules)===selected){
           workspace.categories=workspace.categories.filter(item=>item.eventId!==eventId);

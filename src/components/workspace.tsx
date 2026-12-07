@@ -84,11 +84,13 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [tab,setTab]=useState('overview'),[year,setYear]=useState(Number(today.slice(0,4))),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(0),[menu,setMenu]=useState(false);
  const dark=data?.theme==='dark';
  const dataYear=tab==='expenses'?Number(period.slice(0,4)):yearViews.includes(tab)?year:Number(today.slice(0,4));
+ const activeDataYear=useRef(dataYear);
  const [transactionAccount,setTransactionAccount]=useState('');
  const [transactionSort,setTransactionSort]=useState<'newest'|'oldest'|'amount'>('newest');
  const [taxSection,setTaxSection]=useState('readiness');
  const [importAccount,setImportAccount]=useState('');
  const [uploadErrors,setUploadErrors]=useState<string[]>([]);
+ const [categoryProgress,setCategoryProgress]=useState<{done:number;total:number}|null>(null);
  const [mappingFiles,setMappingFiles]=useState<MappingFile[]>([]);
  const [portfolioAccount,setPortfolioAccount]=useState('');
  const [portfolioRange,setPortfolioRange]=useState<number|'all'>(90);
@@ -96,7 +98,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [entryCategory,setEntryCategory]=useState('');
  const [entryAccount,setEntryAccount]=useState('');
  const [modal,setModal]=useState<{type:string;id:string}|null>(null),[preview,setPreview]=useState<{id:string;filename:string;preview:Record<string,unknown>;status:string}[]>([]),[scope,setScope]=useState('main'),[quarter,setQuarter]=useState('');
- const load=async()=>setData(await vault.read(workspace=>state(workspace,dataYear)));
+ const load=async()=>{
+  const requestedYear=activeDataYear.current;
+  const next=await vault.read(workspace=>state(workspace,requestedYear));
+  if(activeDataYear.current===requestedYear)setData(next);
+ };
  const lookup=useAssetLookup(vault,data,tab==='assets'||tab==='transactions'||tab==='taxes');
  const marketStatus=useMarketSync(vault,data,tab==='assets'||tab==='overview',load,tab==='assets'&&portfolioRange==='all');
  useEffect(()=>{
@@ -109,6 +115,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  },[]);
  useEffect(()=>{
   let active=true;
+  activeDataYear.current=dataYear;
   setBusy(true);
   vault.read(workspace=>state(workspace,dataYear)).then(next=>{if(active)setData(next);})
    .catch(error=>{if(active)setError(error.message);}).finally(()=>{if(active)setBusy(false);});
@@ -121,8 +128,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    const result=await work();
    await load();
    if(result&&typeof result==='object'&&'added' in result&&'duplicates' in result){
-    setMessage(`Imported ${result.added} transactions · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':'')+
-      ('categoryAiUnavailable' in result&&result.categoryAiUnavailable?' · Cloud AI unavailable. Unmatched entries are in Review.':''));
+    setMessage(`Imported ${result.added} transactions · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':''));
    }else if(result&&typeof result==='object'&&'saved' in result&&'remaining' in result){
     setMessage(`${result.saved} exchange rates added · ${result.remaining} still unavailable`);
    }else setMessage(success);
@@ -133,11 +139,23 @@ export default function Workspace({vault}:{vault:ClientVault}){
  async function confirmImports(ids:string[]){
   const result=await api('imports/commit',{ids});
   setPreview(previous=>previous.filter(item=>!ids.includes(item.id)));
-  const [fx,ai]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{}),analyzeCategories(vault,dataYear)]);
-  return {...result,fxUnavailable:fx.status==='rejected',categoryAiUnavailable:ai.status==='rejected'};
+  const [fx]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{})]);
+  return {...result,fxUnavailable:fx.status==='rejected'};
+ }
+ async function runCategoryAnalysis(){
+  try{
+   await action(async()=>{
+    try { await analyzeCategories(vault,dataYear,(done,total)=>setCategoryProgress({done,total})); }
+    catch(error){await load();throw error;}
+   },'AI analysis complete. Any unmatched entries remain in Category confirmations.');
+  }finally{setCategoryProgress(null);}
  }
  function confirmCategory(input:CategoryConfirmation){
-  if(input.transfer)return action(()=>api('category/transfer?year='+dataYear,{eventId:input.eventId,matching:input.learn}),'Marked as transfer');
+  if(input.transfer){
+   const event=data?.events.find(item=>item.id===input.eventId);
+   const transferYear=event?taxDate(event.date).slice(0,4):dataYear;
+   return action(()=>api('category/transfer?year='+transferYear,{eventId:input.eventId,matching:input.learn}),'Marked as transfer');
+  }
   return action(async()=>{
    const name=input.category??input.newCategory??'';
    const alias=input.learn&&data?await generateCategoryAlias(vault,data,input.eventId,name).catch(()=>null):null;
@@ -365,8 +383,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </section>
  </>}
  {tab==='review'&&<>
-  {data.year===year&&<CategoryReview key={year} data={data} busy={busy} confirm={confirmCategory} analyze={direction=>action(
-   async()=>{await analyzeCategories(vault,dataYear,direction);},'')}/>}
+  {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress} confirm={confirmCategory}
+   progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={()=>void action(async()=>{
+    try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion}); }
+    catch(error){await load();throw error;}
+   },'AI-reviewed categories applied')}/>}
   <ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>
  </>}
  {tab==='settings'&&<>
