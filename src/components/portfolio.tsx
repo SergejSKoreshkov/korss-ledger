@@ -2,6 +2,8 @@
 import {useState} from 'react';
 import {accountName} from '@/lib/catalog';
 import {exposure,involves,type Grouping} from '@/lib/exposure';
+import {concentration,emergencyFund} from '@/lib/health';
+import {investmentAccounts} from '@/lib/evolution';
 import {D,taxDate} from '@/lib/money';
 import type {state} from '@/lib/vault-workspace';
 import {euro} from './balance';
@@ -33,11 +35,24 @@ export function Portfolio({data,lookup,account,setAccount,edit,openEvent}:Props)
   for(const e of dividends)byCurrency.set(e.currency,(byCurrency.get(e.currency)||D(0)).plus(e.gross));
   const inspectionKeys=account?data.assets.filter(a=>positions.some(p=>p.key===a.key)||events.some(e=>involves(e,a.key))):data.assets;
   function inspect(key:string){setChosen(key);setLimit(12);}
+  const currencyOf=(key:string)=>key.startsWith('cash:')?key.slice(5):data.assets.find(asset=>asset.key===key)?.marketCurrency||(key.startsWith('crypto:')?'Crypto':'Other');
+  const byAccount=concentration(positions,position=>accountLabel(position.account));
+  const currencyShare=concentration(positions,position=>currencyOf(position.key));
+  const investing=investmentAccounts(data.events,data.accounts);
+  const cashAccounts=data.accountValues.filter(item=>!investing.has(item.account)&&item.amountEur!==null);
+  const fund=emergencyFund(cashAccounts.length?cashAccounts.reduce((sum,item)=>sum+Number(item.amountEur),0):null,data.monthlySpending,new Date().toISOString().slice(0,10));
   return <section className="panel portfolio-analysis">
     <h2>Portfolio analysis</h2>
     <div className="portfolio-summary"><div><small>Largest exposure</small><strong>{largest?largest.percent.toFixed(1)+'%':'—'}</strong><small>{largest?name(largest.key):'No positive priced holdings'}</small></div>
     <div><small>Top three combined</small><strong>{largest?instruments.slice(0,3).reduce((n,p)=>n+p.percent,0).toFixed(1)+'%':'—'}</strong><small>Of positive priced holdings</small></div>
     <div><small>Price coverage</small><strong>{positions.length-missing.length} / {positions.length}</strong><small>Positions with valuations</small></div></div>
+    <div className="portfolio-summary health-checks" aria-label="Portfolio health checks">
+      <div><small>Largest account</small><strong>{byAccount[0]?byAccount[0].percent.toFixed(1)+'%':'—'}</strong><small>{byAccount[0]?.key??'No priced holdings'}</small></div>
+      <div><small>Largest currency</small><strong>{currencyShare[0]?currencyShare[0].percent.toFixed(1)+'%':'—'}</strong><small>{currencyShare[0]?.key??'No priced holdings'}</small></div>
+      <div title="Cash in everyday accounts divided by average monthly spending over the last full months."><small>Emergency fund</small>
+        <strong>{fund?fund.months.toFixed(1)+' months':'—'}</strong>
+        <small>{fund?'Cash at '+euro(Number(fund.averageMonthly))+' spending a month':'Needs cash balances and spending history'}</small></div>
+    </div>
     <div className="balance-title"><h3>Current allocation</h3><select aria-label="Group allocation" value={grouping} onChange={e=>setGrouping(e.target.value as Grouping)}><option value="instrument">By instrument</option><option value="account">By account</option><option value="class">By asset class</option></select></div>
     <AllocationPie key={grouping+'|'+account} ranking={ranking} grouping={grouping} lookup={lookup} accountLabel={accountLabel} inspect={inspect}/>
     {!!(missing.length+negatives.length)&&<details><summary>Valuation checks · {missing.length} unpriced, {negatives.length} negative balances</summary>

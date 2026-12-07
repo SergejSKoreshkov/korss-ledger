@@ -8,6 +8,7 @@ import {AssetLabel} from './asset-label';
 import type {AssetLookup} from '@/lib/market-identity';
 import type {ClientVault} from '@/lib/vault-client';
 import {portfolioHistory} from '@/lib/vault-operations';
+import {moneyWeightedReturn,timeWeightedReturn} from '@/lib/returns';
 import type {state} from '@/lib/vault-workspace';
 
 const actionKinds=['Buy','Sell','Transfer','Dividend','Swap'] as const;
@@ -53,6 +54,7 @@ export function Evolution({vault,data,account,setAccount,edit,openEvent,range,se
   return ()=>{active=false;};
  },[range,account,data,vault,key]);
  const history=result?.history??emptyHistory;
+ const returns=useMemo(()=>({twr:timeWeightedReturn(history),mwr:moneyWeightedReturn(history)}),[history]);
  const latest=history.at(-1);
  const pinned=history.find(point=>point.day===selected)??latest;
  const active=history.find(point=>point.day===hovered)??pinned;
@@ -121,6 +123,10 @@ export function Evolution({vault,data,account,setAccount,edit,openEvent,range,se
     <div><small>{hovered?'Previewing ':'Value on '}{readableDay(active.day)}</small><strong>{balance}</strong></div>
     <div><small>Net contributions</small><strong>{euro(Number(active.contributions))}</strong></div>
     <div><small>Value less contributions</small><strong>{active.value===null?'Unavailable':euro(Number(active.value)-Number(active.contributions))}</strong></div>
+    <div title="Growth between valuations with deposits and withdrawals removed, so periods compare fairly."><small>Time-weighted return</small>
+     <strong>{returns.twr?returns.twr.percent+'%':'—'}</strong>{returns.twr?.annualized&&<small>{returns.twr.annualized}% a year</small>}</div>
+    <div title="The annual rate your own deposits and withdrawals actually earned, including their timing."><small>Money-weighted return</small>
+     <strong>{returns.mwr?returns.mwr.annualized+'% a year':'—'}</strong></div>
    </div>
    <div className="chart-legend">
     <span><i className="chart-value-key"/>Market value</span>

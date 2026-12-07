@@ -4,6 +4,7 @@ import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {categoryBasis,categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {D, taxDate} from './money';
+import {monthlySpending} from './health';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
 import {applyTransferDecisions,linkTransfer,reconcileTransfers,transferIssues,type TransferDecisions} from './transfers';
@@ -745,6 +746,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)
     ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
     transferReview,
+    monthlySpending:monthlySpending(events,taxDate),
     pendingCategories:[...pending.values()],
     aiReviewedCategories,
     aiReviewVersion:hash(JSON.stringify(aiReviewedCategories)),

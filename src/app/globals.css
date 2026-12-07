@@ -558,3 +558,4 @@ body {font-variant-numeric: tabular-nums;}
 .category-review-item.selectable{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;align-items:start}
 .category-review-item.selectable>.category-review-select{margin-top:14px}
 .category-review-item.selectable>div{grid-column:2}
+.portfolio-summary.health-checks{margin-top:12px}
