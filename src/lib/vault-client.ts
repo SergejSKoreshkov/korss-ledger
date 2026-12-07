@@ -1,6 +1,7 @@
 import {authPayload, encodeKey, openVault, sealVault, unlockKey, type VaultKey} from './vault-crypto';
 import {emptyWorkspace, type VaultWorkspace} from './vault-workspace';
 import {vaultPartSize, vaultSizeLimit} from './vault-transfer';
+import {clearCachedVault, readCachedVault, writeCachedVault} from './vault-cache';
 
 type Snapshot = {revision: number; workspace: VaultWorkspace};
 export type ClientVault = ReturnType<typeof createClientVault>;
@@ -66,9 +67,20 @@ function createClientVault(key: VaultKey, onLock: () => void) {
     if (response.status === 304 && snapshot) return snapshot;
     await check(response);
     const {revision, size} = await response.json() as {revision: number; size: number};
-    let workspace: unknown = emptyWorkspace();
+    let workspace: unknown = size > 0 ? undefined : emptyWorkspace();
     if (size > 0) {
       if (!Number.isSafeInteger(size) || size > vaultSizeLimit) throw Error('Invalid encrypted workspace size.');
+      const cached = await readCachedVault(accountId, revision);
+      if (cached && cached.byteLength === size) {
+        try {
+          workspace = await openVault(key, revision, cached);
+        } catch {
+          workspace = undefined;
+          await clearCachedVault(accountId);
+        }
+      }
+    }
+    if (size > 0 && workspace === undefined) {
       const ciphertext = new Uint8Array(size);
       for (let offset = 0, index = 0; offset < size; offset += vaultPartSize, index++) {
         const response = await api('/parts/' + revision + '/' + index);
@@ -78,6 +90,7 @@ function createClientVault(key: VaultKey, onLock: () => void) {
         ciphertext.set(part, offset);
       }
       workspace = await openVault(key, revision, ciphertext.buffer);
+      void writeCachedVault(accountId, revision, ciphertext);
     }
     if (!workspace || typeof workspace !== 'object' || !('version' in workspace) || workspace.version !== 1) {
       throw Error('This workspace uses an unsupported format.');
@@ -121,12 +134,14 @@ function createClientVault(key: VaultKey, onLock: () => void) {
       }));
       requireKey();
       snapshot = {revision, workspace};
+      void writeCachedVault(accountId, revision, ciphertext);
       return result;
     });
   }
 
   async function signOut() {
     lock();
+    await clearCachedVault(accountId);
     await post('logout');
   }
 
