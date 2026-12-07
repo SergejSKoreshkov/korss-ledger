@@ -4,6 +4,7 @@ import {marketRequest} from '@/lib/market-feeds';
 import {fetchMarket,fetchMarketIdentities} from '@/lib/market-provider';
 import {categoryAiRequest,openAiApiKey,OpenAiKeyRejected,requestCategorySuggestions} from '@/lib/category-ai';
 import {statementAiInput,suggestStatementProfile} from '@/lib/statement-profile-ai';
+import {taxAiRequest,suggestTaxReviews} from '@/lib/tax-review-ai';
 import {takeCategoryAiQuota} from '@/lib/category-ai-quota';
 import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
@@ -88,7 +89,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         catch{return {points:[],unavailable:true};}
       })));
     }
-    if((path==='categories/ai'||path==='statements/ai')&&request.method==='POST'){
+    if((path==='categories/ai'||path==='statements/ai'||path==='reviews/ai')&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
       const credential=request.headers.get('Authorization');
@@ -100,14 +101,18 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       if(!bytes)return json({error:'Invalid category request.'},400);
       const payload:unknown=JSON.parse(new TextDecoder().decode(bytes));
       const ai=path==='statements/ai'?{input:statementAiInput.parse(payload),kind:'statement' as const}:
+        path==='reviews/ai'?{input:taxAiRequest.parse(payload),kind:'tax' as const}:
         {input:categoryAiRequest.parse(payload),kind:'category' as const};
       if(!await takeCategoryAiQuota(owner,!!personal))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
       try{
         const model=process.env.OPENAI_CATEGORY_MODEL||'gpt-4.1-mini';
-        return json(ai.kind==='statement'?await suggestStatementProfile(ai.input,key,model):await requestCategorySuggestions(ai.input,key,model));
+        if(ai.kind==='statement')return json(await suggestStatementProfile(ai.input,key,model));
+        if(ai.kind==='tax')return json(await suggestTaxReviews(ai.input,key,model));
+        return json(await requestCategorySuggestions(ai.input,key,model));
       }catch(error){
         if(error instanceof OpenAiKeyRejected&&personal)return json({error:'OpenAI rejected your API key. Replace it in Categories and rules.'},422);
         return json({error:ai.kind==='statement'?'Cloud AI could not suggest mappings. You can map the columns manually.':
+          ai.kind==='tax'?'Cloud AI did not return tax review suggestions. Your reviews are still available.':
           'Cloud AI did not return category matches. Local category matching is available.'},502);
       }
     }

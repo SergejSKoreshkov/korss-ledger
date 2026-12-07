@@ -5,8 +5,8 @@ import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 import type {z} from 'zod';
 
-async function ask(vault:ClientVault,input:z.infer<typeof categoryAiRequest>,key?:string) {
- const response=await fetch('/api/categories/ai',{
+export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai',input:unknown,key?:string) {
+ const response=await fetch('/api/'+path,{
   method:'POST',headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
   body:JSON.stringify(input),signal:AbortSignal.timeout(20000)
  });
@@ -14,9 +14,13 @@ async function ask(vault:ClientVault,input:z.infer<typeof categoryAiRequest>,key
   if(response.status===503)throw Error('Add an OpenAI API key in Categories and rules to use cloud AI.');
   if(response.status===422)throw Error('OpenAI rejected your API key. Replace it in Categories and rules.');
   if(response.status===429)throw Error('The daily AI matching limit has been reached.');
-  throw Error('Cloud AI is unavailable. Local category matching is available.');
+  throw Error('Cloud AI is unavailable. You can continue reviewing manually.');
  }
- return categoryAiResult.parse(await response.json());
+ return response.json() as Promise<unknown>;
+}
+
+async function ask(vault:ClientVault,input:z.infer<typeof categoryAiRequest>,key?:string) {
+ return categoryAiResult.parse(await requestLedgerAi(vault,'categories/ai',input,key));
 }
 
 export async function analyzeCategories(vault:ClientVault,year:number,onProgress?:(done:number,total:number)=>void) {

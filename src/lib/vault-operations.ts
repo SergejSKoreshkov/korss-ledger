@@ -15,6 +15,22 @@ import {commitImport, defaultAccount, defaultAsset, deleteImport, record, replac
 
 const decimal = z.string().regex(/^\d+(\.\d{1,30})?$/);
 const accountName = z.string().trim().min(1).max(100);
+const reviewDigest=z.string().regex(/^[a-f0-9]{64}$/);
+
+function saveGroupReviews(workspace:VaultWorkspace,year:number,decisions:{
+ group:ReturnType<typeof reviewGroups>[number];treatment:'income'|'exempt'|'rebate';note:string;
+}[],fromAi=false){
+ const updatedAt=new Date().toISOString();
+ const reviews=new Map(workspace.reviews.map(item=>[item.eventId,item]));
+ for(const {group,treatment,note} of decisions){
+  for(const {eventId} of group.items){
+   const prior=reviews.get(eventId);
+   reviews.set(eventId,{...prior,eventId,treatment,note:fromAi&&prior?.note?prior.note:note,updatedAt});
+  }
+  record(workspace,'review.group',{key:group.key,count:group.items.length,year,treatment,note,...(fromAi?{approvedAi:true}:{})});
+ }
+ workspace.reviews=[...reviews.values()];
+}
 
 function learnCategoryRule(workspace:VaultWorkspace,direction:CategoryDirection,category:string,identity:string,alias?:string|null){
   const existingRule=(contains:string)=>workspace.rules.find(item=>(item.direction??'spending')===direction&&
@@ -138,11 +154,16 @@ export function workspaceActions(vault: ClientVault) {
         const group = reviewGroups(state(workspace, year).events, year).find(item=>item.key===data.key);
         if (!group?.bulk || group.items.length!==data.count) throw Error('This review group changed. Reload it and check the matching records.');
         if (group.kind!=='CASHBACK' && data.treatment==='rebate') throw Error('This treatment does not apply to the selected records.');
-        const updatedAt = new Date().toISOString();
-        const reviews = new Map(workspace.reviews.map(item=>[item.eventId,item]));
-        for (const {eventId} of group.items) reviews.set(eventId,{...reviews.get(eventId),eventId,treatment:data.treatment,note:data.note,updatedAt});
-        workspace.reviews = [...reviews.values()];
-        record(workspace, 'review.group', {key:data.key,count:data.count,year,treatment:data.treatment,note:data.note});
+        saveGroupReviews(workspace,year,[{group,treatment:data.treatment,note:data.note}]);
+      } else if (path === 'review/ai-approve'||path === 'review/ai-dismiss') {
+        const {id,version}=z.strictObject({id:reviewDigest.optional(),version:reviewDigest}).parse(input);
+        const data=state(workspace,year);
+        const selected=id?data.taxAiReviewed.filter(item=>item.id===id):data.taxAiReviewed;
+        if(version!==data.taxAiVersion||!selected.length)throw Error('AI-reviewed tax records changed. Check the refreshed list and try again.');
+        if(path==='review/ai-dismiss'){
+          if(!id)throw Error('Choose a group to review manually.');
+          workspace.taxAiSuggestions![id]=null;
+        }else saveGroupReviews(workspace,year,selected,true);
       } else if (path === 'review') {
         const data = z.object({eventId: z.string(), kind: z.enum(['BUY','SELL','SWAP','REWARD','CASHBACK','DIVIDEND','FEE','DEPOSIT','WITHDRAWAL','TRANSFER_IN','TRANSFER_OUT','INTERNAL','EXPENSE','REFUND','CORPORATE','OTHER']).optional(), basisEur: decimal.nullable().optional(), receivedAt: z.iso.date().nullable().optional(), treatment: z.enum(['unresolved','income','exempt','rebate','zero-basis','reviewed']).optional(), note: z.string().min(5).max(2000)}).parse(input);
         const previous = workspace.reviews.find(item => item.eventId === data.eventId);

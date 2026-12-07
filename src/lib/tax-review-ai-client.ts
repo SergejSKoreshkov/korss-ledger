@@ -1,0 +1,31 @@
+import {requestLedgerAi} from './category-ai-client';
+import {taxAiResult,type TaxAiTreatment} from './tax-review-ai';
+import {state} from './vault-workspace';
+import type {ClientVault} from './vault-client';
+
+export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress:(done:number,total:number)=>void){
+ const {pending,key}=await vault.read(workspace=>({pending:state(workspace,year).taxAiPending,key:workspace.categoryOpenAiKey}));
+ const staged=new Map<string,TaxAiTreatment|null>();
+ onProgress(0,pending.length);
+ try {
+  for(let offset=0;offset<pending.length;offset+=16){
+   const batch=pending.slice(offset,offset+16);
+   const entries=batch.map(({evidence},id)=>({evidence,id}));
+   const result=taxAiResult.parse(await requestLedgerAi(vault,'reviews/ai',{entries},key));
+   const matches=new Map(result.map(item=>[item.id,item.treatment]));
+   for(const [index,candidate] of batch.entries()){
+    const decision=matches.get(index);
+    staged.set(candidate.id,decision===candidate.treatment?decision:null);
+   }
+   onProgress(staged.size,pending.length);
+  }
+ } finally {
+  if(staged.size)await vault.update(workspace=>{
+   if(workspace.categoryOpenAiKey!==key)throw Error('The OpenAI API key changed. Run tax review again.');
+   workspace.taxAiSuggestions??={};
+   for(const [id,decision] of staged){
+    if(!Object.hasOwn(workspace.taxAiSuggestions,id))workspace.taxAiSuggestions[id]=decision;
+   }
+  });
+ }
+}

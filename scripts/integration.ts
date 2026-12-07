@@ -65,8 +65,10 @@ async function main() {
     const categoryInput=JSON.stringify({purpose:'classify',entries:[{merchant:'sample stationery',direction:'spending'}],
       categories:{spending:['Shopping'],income:[]}});
     const statementInput=JSON.stringify({preferred:'bank-csv',columns:[{id:0,label:'Booked',type:'date'},{id:1,label:'Amount',type:'number'}]});
+    const taxInput=JSON.stringify({entries:[{id:0,evidence:'purchase_rebate'},{id:1,evidence:'promotion_reward'}]});
     assert.equal((await request('categories/ai','POST',{},categoryInput)).status,401);
     assert.equal((await request('statements/ai','POST',{},statementInput)).status,401);
+    assert.equal((await request('reviews/ai','POST',{},taxInput)).status,401);
     const originalFetch=globalThis.fetch;
     const originalApiKey=process.env.OPENAI_API_KEY;
     try {
@@ -80,6 +82,12 @@ async function main() {
         const authorization=new Headers(options?.headers).get('Authorization');
         used.push(authorization??'');
         if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
+        if(body.text.format.name==='tax_review'){
+          assert.equal(body.input,taxInput);
+          return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({reviews:[
+            {id:0,treatment:'rebate'},{id:1,treatment:'rebate'},{id:15,treatment:'income'}
+          ]})}]}]});
+        }
         if(body.text.format.name==='statement_mapping'){
           const input=JSON.parse(body.input);
           assert.deepEqual(input.columns,JSON.parse(statementInput).columns);
@@ -114,6 +122,9 @@ async function main() {
       assert(used.slice(2).every(header=>header==='Bearer fixture-only'));
       assert.equal((await request('categories/ai','POST',first,categoryInput)).status,429);
       assert.equal((await request('categories/ai','POST',{...first,Authorization:'Bearer '+personalKey},categoryInput)).status,200);
+      const tax=await request('reviews/ai','POST',{...first,Authorization:'Bearer '+personalKey},taxInput);
+      assert.equal(tax.status,200);
+      assert.deepEqual(await tax.json(),[{id:0,treatment:'rebate'},{id:1,treatment:null}]);
     } finally {
       globalThis.fetch=originalFetch;
       if(originalApiKey===undefined)delete process.env.OPENAI_API_KEY;

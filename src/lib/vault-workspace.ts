@@ -8,6 +8,7 @@ import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
 import {linkTransfer,reconcileTransfers} from './transfers';
 import {reviewGroups} from './review-groups';
+import {taxAiCase,type TaxAiTreatment} from './tax-review-ai';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
@@ -54,6 +55,7 @@ export type VaultWorkspace = {
   categoryOpenAiKey?:string;
   statementProfiles?:StatementProfile[];
   categorySuggestions?:Record<string,CategorySuggestion>;
+  taxAiSuggestions?:Record<string,TaxAiTreatment|null>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
   cashBalances?: CashBalance[];
@@ -655,6 +657,13 @@ export function state(workspace: VaultWorkspace, year: number) {
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const groups = reviewGroups(events, year);
+  const taxAiCases=groups.flatMap(group=>{
+    const candidate=taxAiCase(group);
+    if(!candidate)return [];
+    return [{...candidate,group,decision:workspace.taxAiSuggestions?.[candidate.id]}];
+  });
+  const taxAiReviewed=taxAiCases.filter(item=>item.decision===item.treatment);
+  const taxAiPending=taxAiCases.filter(item=>item.decision===undefined);
   const incomeIds=new Set(events.filter(isBudgetIncome).map(event=>event.id));
   const names=(direction:'spending'|'income')=>[
     ...workspace.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=>rule.category),
@@ -718,6 +727,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],
+    taxAiReviewed,taxAiPending,taxAiVersion:hash(JSON.stringify(taxAiReviewed.map(item=>item.id))),
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)

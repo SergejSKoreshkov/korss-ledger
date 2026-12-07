@@ -17,6 +17,7 @@ import {Accounts,CashBalanceForm,CategorySettings,DailyEntry} from './management
 import {ReviewQueue} from './review';
 import {CategoryReview,type CategoryConfirmation} from './category-review';
 import {analyzeCategories,generateCategoryAlias} from '@/lib/category-ai-client';
+import {analyzeTaxReviews} from '@/lib/tax-review-ai-client';
 import {previewImport, state} from '@/lib/vault-workspace';
 import {statementInputFor,StatementMappingRequired} from '@/lib/statement-profiles';
 import {StatementProfiles,type MappingFile} from './statement-profiles';
@@ -91,6 +92,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [importAccount,setImportAccount]=useState('');
  const [uploadErrors,setUploadErrors]=useState<string[]>([]);
  const [categoryProgress,setCategoryProgress]=useState<{done:number;total:number}|null>(null);
+ const [taxAiProgress,setTaxAiProgress]=useState<{done:number;total:number}|null>(null);
  const [mappingFiles,setMappingFiles]=useState<MappingFile[]>([]);
  const [portfolioAccount,setPortfolioAccount]=useState('');
  const [portfolioRange,setPortfolioRange]=useState<number|'all'>(90);
@@ -149,6 +151,14 @@ export default function Workspace({vault}:{vault:ClientVault}){
     catch(error){await load();throw error;}
    },'AI analysis complete. Any unmatched entries remain in Category confirmations.');
   }finally{setCategoryProgress(null);}
+ }
+ async function runTaxAnalysis(){
+  try{
+   await action(async()=>{
+    try { await analyzeTaxReviews(vault,year,(done,total)=>setTaxAiProgress({done,total})); }
+    catch(error){await load();throw error;}
+   },'Tax AI analysis complete');
+  }finally{setTaxAiProgress(null);}
  }
  function confirmCategory(input:CategoryConfirmation){
   if(input.transfer){
@@ -383,12 +393,17 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </section>
  </>}
  {tab==='review'&&<>
-  {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress} confirm={confirmCategory}
+  {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress} confirm={confirmCategory}
    progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={()=>void action(async()=>{
     try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion}); }
     catch(error){await load();throw error;}
    },'AI-reviewed categories applied')}/>}
-  <ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>
+  {data.year===year&&<ReviewQueue key={year} data={data} busy={busy||!!taxAiProgress||!!categoryProgress}
+   progress={taxAiProgress} start={()=>void runTaxAnalysis()} openEvent={id=>setModal({type:'event',id})}
+   save={(path,body)=>action(async()=>{
+    try { return await api(path,body); }
+    catch(error){await load();throw error;}
+   },path.startsWith('review/ai-approve')?'AI-reviewed tax decisions approved':'Saved')}/>}
  </>}
  {tab==='settings'&&<>
  <section className="panel"><h2>Appearance</h2><div className="section-controls"><label>Theme<select value={dark?'dark':'light'} disabled={busy}

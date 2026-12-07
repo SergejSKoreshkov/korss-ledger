@@ -9,6 +9,8 @@ import {shiftDay} from '../src/lib/price-history';
 import {planMarkets} from '../src/lib/market-sync';
 import {categoryAiRequest,sanitizeCategorySuggestions} from '../src/lib/category-ai';
 import {analyzeCategories} from '../src/lib/category-ai-client';
+import {analyzeTaxReviews} from '../src/lib/tax-review-ai-client';
+import {sanitizeTaxAiResult,taxAiRequest} from '../src/lib/tax-review-ai';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -87,6 +89,58 @@ test('only accepts requested AI matches and safe aliases; unfamiliar labels stay
   assert.equal(resolved.aiReviewedCategories.find(group=>group.direction==='spending'&&group.description.startsWith('Electra'))?.category,'Subscriptions');
   assert.equal(resolved.aiReviewedCategories.find(group=>group.direction==='income')?.category,'Salary');
   assert(resolved.pendingCategories.some(group=>group.description.includes('Personal memo')));
+});
+
+test('tax AI stages only evidence-backed decisions and approves the displayed snapshot',async context=>{
+  const {workspace,api,add,vault}=fixture();
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('crypto_sample.csv',header+
+    '2026-01-02 12:00:00,Private memo,ETH,0.01,,,EUR,20,22,promotion_reward,\n'+
+    '2026-01-03 12:00:00,Reward two,ETH,0.01,,,EUR,21,23,promotion_reward,\n'+
+    '2026-01-04 12:00:00,Purchase cashback,ETH,0.01,,,EUR,2,2,card_cashback,\n'+
+    '2026-01-05 12:00:00,Referral cashback,ETH,0.01,,,EUR,2,2,referral_card_cashback,\n'+
+    '2026-01-06 12:00:00,Archive deposit,ETH,0.1,,,EUR,100,105,crypto_deposit,\n'+
+    '2025-01-06 12:00:00,Old campaign reward,ETH,0.1,,,EUR,100,105,campaign_reward,\n');
+  context.mock.method(globalThis,'fetch',async (url:RequestInfo|URL,options?:RequestInit)=>{
+    assert.equal(url,'/api/reviews/ai');
+    const body=String(options?.body);
+    assert(!/Private|memo|2026|ETH/.test(body));
+    const input=taxAiRequest.parse(JSON.parse(body));
+    assert.deepEqual(input.entries.map(entry=>entry.evidence),['promotion_reward','purchase_rebate']);
+    return Response.json(sanitizeTaxAiResult(input,[
+      {id:0,treatment:'income'},{id:1,treatment:'rebate'},{id:12,treatment:'income'}
+    ]));
+  });
+  await analyzeTaxReviews(vault,2026,()=>{});
+  const staged=state(workspace,2026);
+  assert.equal(staged.taxAiReviewed.length,2);
+  assert.equal(staged.tax.otherIncome,'0.00');
+  assert.equal(workspace.reviews.length,0);
+  assert.equal(state(workspace,2025).taxAiReviewed.length,0);
+  await assert.rejects(api('review/ai-approve?year=2026',{version:'a'.repeat(64)}),/changed/);
+  assert.equal(workspace.reviews.length,0);
+  await api('review/ai-approve?year=2026',{version:staged.taxAiVersion});
+  const result=state(workspace,2026);
+  assert.equal(result.tax.otherIncome,'41.00');
+  assert.equal(result.taxAiReviewed.length,0);
+  assert.deepEqual(new Set(result.groups.map(group=>group.source)),new Set(['referral_card_cashback','crypto_deposit']));
+  assert.equal(workspace.history.filter(item=>item.action==='review.group').length,2);
+});
+
+test('tax AI rejects decisions outside the evidence and can send a draft back to manual review',async context=>{
+  const {workspace,api,add,vault}=fixture();
+  add('crypto_sample.csv','Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n'+
+    '2026-01-03 12:00:00,Reward,ETH,0.01,,,EUR,21,23,promotion_reward,\n'+
+    '2026-01-04 12:00:00,Purchase cashback,ETH,0.01,,,EUR,2,2,card_cashback,\n');
+  context.mock.method(globalThis,'fetch',async ()=>Response.json([{id:0,treatment:'rebate'},{id:1,treatment:'rebate'}]));
+  await analyzeTaxReviews(vault,2026,()=>{});
+  const staged=state(workspace,2026);
+  assert.equal(staged.taxAiReviewed.length,1);
+  assert.equal(staged.taxAiReviewed[0].group.source,'card_cashback');
+  await api('review/ai-dismiss?year=2026',{version:staged.taxAiVersion,id:staged.taxAiReviewed[0].id});
+  assert.equal(state(workspace,2026).taxAiReviewed.length,0);
+  assert.equal(state(workspace,2026).groups.length,2);
+  assert.equal(workspace.reviews.length,0);
 });
 
 test('AI recovers merchant names from Swedbank card labels without using transaction references or personal notes',()=>{
