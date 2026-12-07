@@ -1,5 +1,5 @@
 import {db} from './db';
-import {vaultPartSize} from './vault-transfer';
+import {vaultPartCount, vaultPartSize} from './vault-transfer';
 
 export async function vaultInfo(publicKey: string) {
   const [snapshot] = await db.$queryRaw<{revision: number; size: number}[]>`
@@ -28,6 +28,9 @@ export async function stageVaultPart(publicKey: string, uploadId: string, part: 
       SELECT "revision" FROM "VaultAccount" WHERE "publicKey" = ${publicKey} FOR UPDATE
     `;
     if (account?.revision !== revision) return false;
+    // Unfinished uploads may hold at most two full workspaces of staged bytes per account.
+    const staged = await tx.vaultUploadPart.count({where: {publicKey, expiresAt: {gt: now}, NOT: {uploadId, part}}});
+    if (staged >= vaultPartCount * 2) return false;
     const data = {revision, ciphertext, expiresAt};
     await tx.vaultUploadPart.upsert({
       where: {publicKey_uploadId_part: {publicKey, uploadId, part}},

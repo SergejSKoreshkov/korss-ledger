@@ -12,6 +12,11 @@ export default function Ledger() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [inviteRequired, setInviteRequired] = useState(false);
+  const [invite, setInvite] = useState('');
+  const confirmed = confirmation.trim() === privateKey;
 
   useEffect(() => {
     if (!vault) return;
@@ -26,8 +31,12 @@ export default function Ledger() {
     setError('');
     setBusy(true);
     try {
+      const config: {inviteRequired?: boolean} = await fetch('/api/auth/config', {cache: 'no-store'}).then(response => response.ok ? response.json() : {}).catch(() => ({}));
+      setInviteRequired(config?.inviteRequired === true);
       setPrivateKey(await generatePrivateKey());
       setSaved(false);
+      setConfirmation('');
+      setCopied(false);
       setRegistering(true);
     } catch (error) {
       setError((error as Error).message);
@@ -45,6 +54,15 @@ export default function Ledger() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function copyKey() {
+    try {
+      await navigator.clipboard.writeText(privateKey);
+      setCopied(true);
+    } catch {
+      setError('Copy failed. Select the key and copy it manually.');
+    }
+  }
+
   return <main className="login">
     <div className="login-art">
       <span className="brand"><span className="brand-mark" aria-hidden="true"/>Korss Ledger</span>
@@ -52,16 +70,18 @@ export default function Ledger() {
       <p>A private workspace for your money.</p>
       <div className="login-lines"><i/><i/><i/><i/><i/></div>
     </div>
-    <form autoComplete="off" onSubmit={async event => {
+    <form onSubmit={async event => {
       event.preventDefault();
-      if (registering && !saved) return;
+      if (registering && (!saved || !confirmed)) return;
       setBusy(true);
       setError('');
       try {
-        const session = await connectVault(privateKey, registering ? 'register' : 'login', () => setVault(undefined));
+        const session = await connectVault(privateKey, registering ? 'register' : 'login', () => setVault(undefined), registering && inviteRequired ? invite : undefined);
         setPrivateKey('');
         setRegistering(false);
         setSaved(false);
+        setConfirmation('');
+        setInvite('');
         setVault(session);
       } catch (error) {
         setError((error as Error).message);
@@ -72,16 +92,26 @@ export default function Ledger() {
       <span className="brand login-mobile-brand"><span className="brand-mark" aria-hidden="true"/>Korss Ledger</span>
       <h2>{registering ? 'Save your private key' : 'Unlock Korss Ledger'}</h2>
       <p>{registering ? 'Your key signs you in and decrypts your workspace. If you lose it, you lose access to your data permanently.' : 'Use the private key you saved to sign in and unlock your workspace.'}</p>
+      {/* A fixed username lets password managers store the private key as this site's password. */}
+      <input className="visually-hidden" type="text" name="username" autoComplete="username" value="Korss Ledger" readOnly tabIndex={-1} aria-hidden="true"/>
       {registering ? <>
-        <label>Private key<textarea readOnly spellCheck={false} value={privateKey}/></label>
-        <button type="button" onClick={downloadKey}>Download private key</button>
+        <label>Private key<textarea className="private-key" readOnly spellCheck={false} value={privateKey} rows={3}/></label>
+        <input className="visually-hidden" type="password" name="new-password" autoComplete="new-password" value={privateKey} readOnly tabIndex={-1} aria-hidden="true"/>
+        <div className="key-actions">
+          <button type="button" onClick={() => void copyKey()}>{copied ? 'Copied' : 'Copy key'}</button>
+          <button type="button" onClick={downloadKey}>Download key</button>
+        </div>
+        <p className="footnote">Your password manager can also save it when you finish.</p>
+        <label>Paste your key to confirm you saved it<input type="password" autoComplete="off" spellCheck={false} required value={confirmation}
+          aria-invalid={!!confirmation && !confirmed} onChange={event => setConfirmation(event.target.value)}/></label>
+        {inviteRequired && <label>Invite code<input autoComplete="off" spellCheck={false} required value={invite} onChange={event => setInvite(event.target.value)}/></label>}
         <label className="key-confirmation">
           <input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} required/>
           I saved my key and understand it cannot be recovered.
         </label>
-      </> : <label>Private key<input type="password" autoComplete="off" spellCheck={false} required value={privateKey} onChange={event => setPrivateKey(event.target.value)}/></label>}
+      </> : <label>Private key<input type="password" name="password" autoComplete="current-password" spellCheck={false} required value={privateKey} onChange={event => setPrivateKey(event.target.value)}/></label>}
       {error && <p role="alert" className="error">{error}</p>}
-      <button className="primary" disabled={busy || (registering && !saved)}>{busy ? 'Please wait…' : registering ? 'Finish creating workspace' : 'Sign in'}</button>
+      <button className="primary" disabled={busy || (registering && (!saved || !confirmed))}>{busy ? 'Please wait…' : registering ? 'Finish creating workspace' : 'Sign in'}</button>
       {registering ? <button type="button" disabled={busy} onClick={() => {
         setPrivateKey('');
         setRegistering(false);

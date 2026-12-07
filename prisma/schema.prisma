@@ -136,6 +136,14 @@ model CategoryAiQuota {
   count Int
 }
 
+model RateLimit {
+  key    String   @id
+  window DateTime
+  count  Int
+
+  @@index([window])
+}
+
 model VaultChallenge {
   nonce     String   @id
   publicKey String

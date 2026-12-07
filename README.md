@@ -20,6 +20,8 @@ For native development, set `DATABASE_URL` to a running PostgreSQL database. Run
 3. Deploy. The build generates Prisma Client, builds Next.js, then applies the checked-in migrations to that environment's database. Place the Vercel Function region near the PostgreSQL database.
 4. Open the Vercel HTTPS URL, register, save the private key and test signing in again after a reload.
 
+Set `REGISTRATION_CODE` to require an invite code when someone creates a workspace on a public deployment. Sign-in, registration, AI, market and upload requests are rate-limited per IP address or account in PostgreSQL.
+
 Vault transfers send encrypted parts of at most 3 MiB. A workspace revision becomes visible only after PostgreSQL commits all its parts. Existing vaults keep the same keys and ciphertext.
 
 ## Encryption and backups

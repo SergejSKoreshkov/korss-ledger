@@ -10,6 +10,8 @@ import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SE
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
 import {vaultPartCount, vaultPartSize, vaultSizeLimit} from '@/lib/vault-transfer';
 import {decodeKey, encodeKey} from '@/lib/vault-crypto';
+import {clientAddress, takeRateLimits} from '@/lib/rate-limit';
+import {timingSafeEqual} from 'node:crypto';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -18,9 +20,16 @@ const partNumber = z.string().regex(/^\d{1,2}$/).transform(Number).pipe(z.number
 const finishUpload = z.object({size: z.number().int().min(29).max(vaultSizeLimit)}).strict();
 const noStore = {'Cache-Control': 'no-store'};
 const publicId = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine(value => encodeKey(decodeKey(value)) === value);
-const challenge = z.object({publicKey: publicId, intent: z.enum(['register', 'login'])}).strict();
+const challenge = z.object({publicKey: publicId, intent: z.enum(['register', 'login']), invite: z.string().max(200).optional()}).strict();
 const proof = z.object({publicKey: publicId, intent: z.enum(['register', 'login']), nonce: publicId, proof: z.string().regex(/^[A-Za-z0-9_-]{86}$/)}).strict();
 const json = (body: unknown, status = 200) => NextResponse.json(body, {status, headers: noStore});
+const tooMany = () => json({error: 'Too many requests. Wait a minute and try again.'}, 429);
+const inviteCode = () => process.env.REGISTRATION_CODE?.trim() || '';
+function inviteMatches(value: string | undefined) {
+  const expected = Buffer.from(inviteCode());
+  const given = Buffer.from(value?.trim() ?? '');
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
 
 async function readCiphertext(request: NextRequest, limit=vaultPartSize) {
   if (Number(request.headers.get('content-length')) > limit || !request.body) return null;
@@ -48,12 +57,18 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
   const path = (await context.params).path.join('/');
   try {
     if (request.method !== 'GET' && !sameOrigin(request)) return json({error: 'Invalid request origin.'}, 403);
+    if (path === 'auth/config' && request.method === 'GET') return json({inviteRequired: !!inviteCode()});
     if (path === 'auth/challenge' && request.method === 'POST') {
       const input = challenge.parse(await request.json());
+      const ip = clientAddress(request);
+      if (!await takeRateLimits([{key: 'challenge-ip:' + ip, max: 30, seconds: 60}, {key: 'challenge-key:' + input.publicKey, max: 10, seconds: 60},
+        ...(input.intent === 'register' ? [{key: 'register-ip:' + ip, max: 10, seconds: 3600}] : [])])) return tooMany();
+      if (input.intent === 'register' && inviteCode() && !inviteMatches(input.invite)) return json({error: 'Enter the invite code for this Korss Ledger deployment.'}, 403);
       return json({nonce: await createChallenge(input.publicKey, input.intent)});
     }
     if (path === 'auth/verify' && request.method === 'POST') {
       const input = proof.parse(await request.json());
+      if (!await takeRateLimits([{key: 'verify-ip:' + clientAddress(request), max: 30, seconds: 60}])) return tooMany();
       const token = await authenticate(input.publicKey, input.intent, input.nonce, input.proof);
       if (!token) return json({error: 'Private key sign-in failed. Check your key or try again.'}, 401);
       if (token === 'already-registered') return json({error: 'This key is registered. Use it to sign in.'}, 409);
@@ -73,6 +88,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
     if(path==='market/identities'&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      if(!await takeRateLimits([{key:'service:'+owner,max:120,seconds:60}]))return tooMany();
       const bytes=await readCiphertext(request,8192);
       if(!bytes)return json({error:'Invalid instrument request.'},400);
       const inputs=z.array(marketRequest).min(1).max(12).parse(JSON.parse(new TextDecoder().decode(bytes)));
@@ -81,6 +97,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
     if(path==='market/prices'&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      if(!await takeRateLimits([{key:'service:'+owner,max:120,seconds:60}]))return tooMany();
       const bytes=await readCiphertext(request,4096);
       if(!bytes)return json({error:'Invalid price request.'},400);
       const inputs=z.array(marketRequest).min(1).max(4).parse(JSON.parse(new TextDecoder().decode(bytes)));
@@ -92,6 +109,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
     if((path==='categories/ai'||path==='statements/ai'||path==='reviews/ai')&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      if(!await takeRateLimits([{key:'service:'+owner,max:120,seconds:60}]))return tooMany();
       const credential=request.headers.get('Authorization');
       const personal=credential===null?null:openAiApiKey.safeParse(/^Bearer (.+)$/i.exec(credential)?.[1]);
       if(personal&&!personal.success)return json({error:'Enter a valid OpenAI API key.'},400);
@@ -139,6 +157,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const revision = revisionNumber.pipe(z.number().max(2147483646)).parse(request.headers.get('X-Ledger-Revision'));
       if (request.method === 'PUT' && index) {
         const part = partNumber.parse(index);
+        if (!await takeRateLimits([{key: 'upload:' + publicKey, max: 600, seconds: 3600}])) return tooMany();
         if (request.headers.get('content-type') !== 'application/octet-stream') return json({error: 'Expected encrypted workspace bytes.'}, 415);
         const ciphertext = await readCiphertext(request);
         if (!ciphertext) return json({error: 'An encrypted part exceeds the transfer limit.'}, 413);

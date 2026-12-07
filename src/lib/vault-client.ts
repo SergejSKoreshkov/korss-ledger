@@ -14,9 +14,9 @@ async function post(path: string, body?: unknown) {
   return result;
 }
 
-export async function connectVault(privateKey: string, intent: 'register' | 'login', onLock: () => void) {
+export async function connectVault(privateKey: string, intent: 'register' | 'login', onLock: () => void, invite?: string) {
   const {publicKey, signingKey, encryptionKey} = await unlockKey(privateKey);
-  const {nonce} = await post('challenge', {publicKey, intent});
+  const {nonce} = await post('challenge', {publicKey, intent, ...(invite ? {invite} : {})});
   const proof = await crypto.subtle.sign('Ed25519', signingKey, authPayload(intent, publicKey, nonce));
   await post('verify', {publicKey, intent, nonce, proof: encodeKey(new Uint8Array(proof))});
   return createClientVault({publicKey, encryptionKey}, onLock);
