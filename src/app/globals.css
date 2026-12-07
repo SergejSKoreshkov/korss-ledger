@@ -555,3 +555,6 @@ body {font-variant-numeric: tabular-nums;}
 .transfer-review-summary .text-button{font-weight:600;text-align:left}
 .transfer-review-editor{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end}
 @media(max-width:700px){.transfer-review-editor{grid-template-columns:1fr}}
+.category-review-item.selectable{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;align-items:start}
+.category-review-item.selectable>.category-review-select{margin-top:14px}
+.category-review-item.selectable>div{grid-column:2}

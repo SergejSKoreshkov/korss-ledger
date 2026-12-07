@@ -5,12 +5,12 @@ import type {state} from '@/lib/vault-workspace';
 import {TransferSide,transferChoice} from './transfer-review';
 
 type Data=ReturnType<typeof state>;
-type ReviewItem=Data['pendingCategories'][number]&{suggestion?:string};
+type ReviewItem=Data['pendingCategories'][number]&{suggestion?:string;confidence?:'high'|'low';proposed?:boolean;eventIds?:string[]};
 type Direction='all'|ReviewItem['direction'];
 export type CategoryConfirmation={eventId:string;category?:string;newCategory?:string;transfer?:boolean;peerId?:string;account?:string;learn:boolean};
 
-export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
- data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;analyze:()=>void;applyAll:()=>void;
+export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progress}:{
+ data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;analyze:()=>void;applyAll:(exclude:string[])=>void;reject:(eventId:string)=>void;
  progress:{done:number;total:number}|null;
 }) {
  const [direction,setDirection]=useState<Direction>('all');
@@ -18,16 +18,22 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
  const count=data.pendingCategories.reduce((total,row)=>total+row.count,0);
  const coverage=data.categoryReviewCoverage;
  const reviewed=data.aiReviewedCategories.map(({eventIds,category,...row})=>({
-  ...row,eventId:eventIds[0],count:eventIds.length,suggestion:category
+  ...row,eventIds,eventId:eventIds[0],count:eventIds.length,suggestion:category
  }));
+ // Low-confidence suggestions start unselected, so Apply all never takes a guess without a look.
+ const [skipped,setSkipped]=useState<Set<string>>(()=>new Set(reviewed.filter(row=>row.confidence!=='high').map(row=>row.eventId)));
+ const selected=reviewed.filter(row=>!skipped.has(row.eventId));
  const reviewedCount=reviewed.reduce((total,row)=>total+row.count,0);
+ const selectedCount=selected.reduce((total,row)=>total+row.count,0);
+ const toggleRow=(eventId:string)=>setSkipped(current=>{const next=new Set(current);if(next.has(eventId))next.delete(eventId);else next.add(eventId);return next;});
  return <>
   {reviewedCount>0&&<section className="panel category-review" aria-labelledby="ai-reviewed-title">
    <div className="panel-title">
-    <div><h2 id="ai-reviewed-title">AI reviewed</h2><p>{reviewedCount.toLocaleString('en-IE')} {reviewedCount===1?'transaction':'transactions'} across all years · Ready to apply</p></div>
-    <button className="primary" type="button" disabled={busy} onClick={applyAll}>Apply all</button>
+    <div><h2 id="ai-reviewed-title">AI reviewed</h2><p>{reviewedCount.toLocaleString('en-IE')} {reviewedCount===1?'transaction':'transactions'} across all years · {selectedCount.toLocaleString('en-IE')} selected. Only high-confidence choices become reusable rules.</p></div>
+    <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>applyAll(reviewed.filter(row=>skipped.has(row.eventId)).flatMap(row=>row.eventIds))}>Apply selected</button>
    </div>
-   <ReviewList rows={reviewed} data={data} busy={busy} confirm={confirm} autoExpand={false}/>
+   <ReviewList rows={reviewed} data={data} busy={busy} confirm={confirm} autoExpand={false}
+    selection={{isSelected:eventId=>!skipped.has(eventId),toggle:toggleRow,reject}}/>
   </section>}
   <section className="panel category-review" aria-labelledby="category-review-title">
    <div className="panel-title">
@@ -50,8 +56,10 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
  </>;
 }
 
-function ReviewList({rows,data,busy,confirm,autoExpand}:{
- rows:ReviewItem[];data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;autoExpand:boolean;
+type Selection={isSelected:(eventId:string)=>boolean;toggle:(eventId:string)=>void;reject:(eventId:string)=>void};
+
+function ReviewList({rows,data,busy,confirm,autoExpand,selection}:{
+ rows:ReviewItem[];data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;autoExpand:boolean;selection?:Selection;
 }){
  const [limit,setLimit]=useState(12);
  const [expanded,setExpanded]=useState<string|null>(autoExpand?null:'');
@@ -59,13 +67,13 @@ function ReviewList({rows,data,busy,confirm,autoExpand}:{
  const current=expanded===null||expanded&&!visible.some(row=>row.eventId===expanded)?(autoExpand?visible[0]?.eventId:null):expanded;
  return <>
   <ul className="category-review-list">{visible.map(row=><CategoryRow key={row.eventId} row={row}
-   categories={row.direction==='income'?data.incomeCategories:data.spendingCategories} data={data}
+   categories={row.direction==='income'?data.incomeCategories:data.spendingCategories} data={data} selection={selection}
    open={current===row.eventId} toggle={()=>setExpanded(current===row.eventId?'':row.eventId)} busy={busy} confirm={confirm}/>)}</ul>
   {rows.length>limit&&<button type="button" className="category-review-more" onClick={()=>setLimit(limit+12)}>Show more groups</button>}
  </>;
 }
 
-function CategoryRow({row,categories,data,open,toggle,busy,confirm}:{row:ReviewItem;categories:string[];data:Data;open:boolean;toggle:()=>void;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>}){
+function CategoryRow({row,categories,data,selection:picker,open,toggle,busy,confirm}:{row:ReviewItem;categories:string[];data:Data;selection?:Selection;open:boolean;toggle:()=>void;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>}){
  const [selection,setCategory]=useState<string|null>(null);
  const [side,setSide]=useState('');
  const event=data.events.find(item=>item.id===row.eventId);
@@ -78,10 +86,15 @@ function CategoryRow({row,categories,data,open,toggle,busy,confirm}:{row:ReviewI
  const [learn,setLearn]=useState(true);
  const editor=useId();
  const category=selection??row.suggestion??'';
- return <li className="category-review-item">
+ return <li className={'category-review-item'+(picker?' selectable':'')}>
+  {picker&&<input type="checkbox" className="category-review-select" checked={picker.isSelected(row.eventId)} disabled={busy}
+   aria-label={'Include '+row.description+' in Apply selected'} onChange={()=>picker.toggle(row.eventId)}/>}
   <button type="button" className="category-review-toggle" aria-expanded={open} aria-controls={editor} onClick={toggle}>
    <span className="category-review-name">{row.description}{row.suggestion&&<> · <strong>{row.suggestion}</strong></>}</span>
-   <span className="category-review-meta"><span className="badge">{row.direction==='income'?'Income':'Spending'}</span>
+   <span className="category-review-meta">
+    {row.proposed&&<span className="badge">New category</span>}
+    {row.confidence&&<span className={'badge '+(row.confidence==='high'?'':'amber')}>{row.confidence==='high'?'High confidence':'Low confidence'}</span>}
+    <span className="badge">{row.direction==='income'?'Income':'Spending'}</span>
     <span>{row.count.toLocaleString('en-IE')} {row.count===1?'entry':'entries'}</span></span>
    <ChevronDown size={16} aria-hidden="true"/>
   </button>
@@ -105,6 +118,7 @@ function CategoryRow({row,categories,data,open,toggle,busy,confirm}:{row:ReviewI
        {categories.map(name=><option key={name} value={'category:'+name}>{name}</option>)}
       </select></label>}
      <div className="category-review-actions">
+      {picker&&<button type="button" disabled={busy} onClick={()=>picker.reject(row.eventId)}>Reject suggestion</button>}
       <button type="button" disabled={busy} onClick={()=>setCreating(!creating)}>{creating?'Choose existing':'New category'}</button>
       <button className="primary" disabled={busy||!creating&&!category&&!transfer||transfer&&!creating&&!sideChoice}>{transfer&&!creating?'Mark as transfer':'Confirm category'}</button>
      </div>

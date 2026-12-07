@@ -398,10 +398,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
   {data.year===year&&<TransferReview data={data} busy={busy} labelAccount={labelAccount} save={(path,body)=>action(()=>api(path,body),'Transfer updated')}
    openEvent={id=>setModal({type:'event',id})}/>}
   {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress} confirm={confirmCategory}
-   progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={()=>void action(async()=>{
-    try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion}); }
+   progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={exclude=>void action(async()=>{
+    try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion,exclude}); }
     catch(error){await load();throw error;}
-   },'AI-reviewed categories applied')}/>}
+   },'AI-reviewed categories applied')}
+   reject={eventId=>void action(()=>api('category/reject-ai?year='+dataYear,{eventId}),'Suggestion rejected')}/>}
   {data.year===year&&<ReviewQueue key={year} data={data} busy={busy||!!taxAiProgress||!!categoryProgress}
    progress={taxAiProgress} start={()=>void runTaxAnalysis()} openEvent={id=>setModal({type:'event',id})}
    save={(path,body)=>action(async()=>{

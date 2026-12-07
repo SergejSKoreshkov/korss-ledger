@@ -1,5 +1,5 @@
 import {categoryAiRequest,categoryAiResult} from './category-ai';
-import {aiCategoryLabel,categorySuggestionKey,type CategorySuggestion} from './category-matching';
+import {aiCategoryLabel,categoryBasis,categoryNameKey,categorySuggestionKey,type CategorySuggestion} from './category-matching';
 import {budgetDirection} from './engine';
 import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
@@ -30,17 +30,26 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
   spending:data.spendingCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40),
   income:data.incomeCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40)
  };
- const entries=data.categoryCandidates.filter(entry=>categories[entry.direction].length>0);
+ const listed={spending:data.spendingCategories,income:data.incomeCategories};
+ const entries=data.categoryCandidates;
  const staged=new Map<string,CategorySuggestion>();
  onProgress?.(0,entries.length);
  try {
   for(let offset=0;offset<entries.length;offset+=16){
    const batch=entries.slice(offset,offset+16);
+   const basis={spending:categoryBasis(listed.spending),income:categoryBasis(listed.income)};
    const results=await ask(vault,{purpose:'classify',entries:batch,categories},key);
    const matches=new Map(results.map(item=>[categorySuggestionKey(item.direction,item.merchant),item]));
    for(const entry of batch){
     const id=categorySuggestionKey(entry.direction,entry.merchant);
-    staged.set(id,matches.get(id)??{...entry,category:null,confidence:'low',alias:null});
+    const match=matches.get(id);
+    if(match?.proposed&&match.category){
+     // Reuse one spelling for near-identical proposals and offer it to the following batches.
+     const known=categories[entry.direction].find(name=>categoryNameKey(name)===categoryNameKey(match.category!));
+     if(known)match.category=known;
+     else if(categories[entry.direction].length<40)categories[entry.direction]=[...categories[entry.direction],match.category];
+    }
+    staged.set(id,{...(match??{...entry,category:null,confidence:'low' as const,alias:null}),basis:basis[entry.direction]});
    }
    onProgress?.(staged.size,entries.length);
   }
@@ -48,7 +57,10 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
   if(staged.size)await vault.update(workspace=>{
    if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)throw Error('AI settings changed. Run the review again.');
    workspace.categorySuggestions??={};
-   for(const [id,suggestion] of staged)workspace.categorySuggestions[id]??=suggestion;
+   for(const [id,suggestion] of staged){
+    const previous=workspace.categorySuggestions[id];
+    if(!previous||!previous.category&&!previous.rejected)workspace.categorySuggestions[id]=suggestion;
+   }
   });
  }
  return staged.size;

@@ -43,6 +43,13 @@ function learnCategoryRule(workspace:VaultWorkspace,direction:CategoryDirection,
   else if(prior.matchMode==='identity')prior.category=category;
 }
 
+function rejectSuggestions(workspace:VaultWorkspace,keys:string[]){
+  for(const key of keys){
+    const suggestion=workspace.categorySuggestions?.[key];
+    if(suggestion)workspace.categorySuggestions![key]={...suggestion,rejected:true};
+  }
+}
+
 function clearTransferDecision(workspace:VaultWorkspace,eventId:string){
   const decisions=workspace.transferDecisions??={};
   decisions.links=(decisions.links??[]).filter(link=>link.from!==eventId&&link.to!==eventId);
@@ -252,33 +259,48 @@ export function workspaceActions(vault: ClientVault) {
         clearTransferDecision(workspace,eventId);
         record(workspace,'transfer.clear',{eventId});
       } else if (path==='category/apply-ai') {
-        const {version}=z.strictObject({version:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+        const {version,exclude}=z.strictObject({version:z.string().regex(/^[a-f0-9]{64}$/),exclude:z.array(z.string()).max(5000).default([])}).parse(input);
         const data=state(workspace,year);
         if(version!==data.aiReviewVersion)throw Error('AI-reviewed categories changed. Check the refreshed list and try again.');
+        const skipped=new Set(exclude);
+        const rows=data.aiReviewedCategories.filter(row=>!row.eventIds.some(id=>skipped.has(id)));
+        // Approved new categories join the list before anything uses them.
+        for(const row of rows){
+          const field=row.direction==='income'?'incomeCategories':'spendingCategories';
+          const known=data[field];
+          if(!known.includes(row.category)&&!(workspace[field]??[]).includes(row.category))workspace[field]=[...(workspace[field]??[]),row.category];
+        }
         const identities=new Map<string,string|null>();
-        for(const row of data.aiReviewedCategories){
+        for(const row of rows){
           const identity=reusableMerchant(row.description);
           if(!identity)continue;
           const key=row.direction+'|'+identity;
           identities.set(key,identities.has(key)?null:row.category);
         }
-        for(const row of data.aiReviewedCategories){
+        // Only confident answers become reusable rules; low-confidence ones apply to these entries alone.
+        for(const row of rows){
           const identity=reusableMerchant(row.description);
-          if(identity&&identities.get(row.direction+'|'+identity)===row.category){
+          if(row.confidence==='high'&&identity&&identities.get(row.direction+'|'+identity)===row.category){
             learnCategoryRule(workspace,row.direction,row.category,identity);
           }
         }
         const events=new Map(data.events.map(event=>[event.id,event]));
         let applied=0;
-        for(const row of data.aiReviewedCategories){
+        for(const row of rows){
           for(const eventId of row.eventIds){
             const event=events.get(eventId)!;
-            if(budgetCategory(event,{},workspace.rules)!==row.category)workspace.categories.push({eventId,category:row.category});
+            if(budgetCategory(event,{},workspace.rules)!==row.category)replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:row.category});
             applied++;
           }
         }
-        if(applied)record(workspace,'category.apply-ai',{count:applied});
+        if(applied||skipped.size)record(workspace,'category.apply-ai',{count:applied,excluded:skipped.size});
         return {applied};
+      } else if (path==='category/reject-ai') {
+        const {eventId}=z.strictObject({eventId:z.string().min(1)}).parse(input);
+        const row=state(workspace,year).aiReviewedCategories.find(item=>item.eventIds.includes(eventId));
+        if(!row)throw Error('This AI suggestion is no longer pending.');
+        rejectSuggestions(workspace,row.suggestionKeys);
+        record(workspace,'category.reject-ai',{eventId});
       } else if (path==='category/confirm') {
         const {eventId,category,newCategory,alias,learn}=z.strictObject({
           eventId:z.string().min(1),category:z.string().trim().min(1).max(60).optional(),

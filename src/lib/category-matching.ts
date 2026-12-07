@@ -1,5 +1,13 @@
 export type CategoryDirection='spending'|'income';
-export type CategorySuggestion={direction:CategoryDirection; merchant:string; category:string|null; confidence:'high'|'low'; alias:string|null};
+export type CategorySuggestion={direction:CategoryDirection; merchant:string; category:string|null; confidence:'high'|'low'; alias:string|null;
+ /** The AI proposed a category that does not exist yet. */ proposed?:boolean;
+ /** The user rejected this suggestion, so it is never asked again automatically. */ rejected?:boolean;
+ /** Fingerprint of the category list the AI chose from; an unmatched merchant is asked again when it changes. */ basis?:string};
+
+/** Case- and plural-insensitive key used to merge near-duplicate category names. */
+export function categoryNameKey(name:string){
+ return categoryMatchText(name).replace(/(?:ies)\b/gu,'y').replace(/(?<=\p{L}{3})s\b/gu,'').replace(/\s+/gu,' ');
+}
 
 export function categoryMatchText(value:string) {
  return value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -48,3 +56,10 @@ export function validLearnedAlias(merchant:string,alias:string|null) {
 }
 
 export const categorySuggestionKey=(direction:CategoryDirection,merchant:string)=>direction+'|'+merchant;
+
+/** Short fingerprint of a category list, stored with AI answers so a changed list triggers a fresh look. */
+export function categoryBasis(categories:string[]){
+ let hash=2166136261;
+ for(const char of [...categories].map(categoryNameKey).sort().join('|')){hash^=char.codePointAt(0)!;hash=Math.imul(hash,16777619)>>>0;}
+ return hash.toString(36);
+}

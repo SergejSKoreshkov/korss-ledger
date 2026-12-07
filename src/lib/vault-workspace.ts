@@ -2,7 +2,7 @@ import {discover} from './catalog';
 import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
-import {categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
+import {categoryBasis,categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
@@ -677,12 +677,14 @@ export function state(workspace: VaultWorkspace, year: number) {
   const overrides=Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category]));
   const categoryChoices={spending:spendingCategories,income:incomeCategories};
   const categoryCandidates:{merchant:string;direction:CategoryDirection}[]=[];
+  const categoryBases={spending:categoryBasis(spendingCategories),income:categoryBasis(incomeCategories)};
   const candidatesSeen=new Set<string>();
   const categoryHints:Record<string,string>={};
   const pendingYears=new Map<number,number>();
   const categoryReviewCoverage={eligible:0,noSuggestion:0,missingLabel:0};
   const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;learnable:boolean;transferable:boolean}>();
-  const aiReviewed=new Map<string,{direction:CategoryDirection;description:string;category:string;eventIds:string[];learnable:boolean;transferable:boolean}>();
+  const aiReviewed=new Map<string,{direction:CategoryDirection;description:string;category:string;eventIds:string[];learnable:boolean;transferable:boolean;
+    confidence:'high'|'low';proposed:boolean;suggestionKeys:string[]}>();
   const sourceRows=transferSourceRows(workspace);
   for(const event of [...events].reverse()){
     const direction=budgetDirection(event);
@@ -695,9 +697,11 @@ export function state(workspace: VaultWorkspace, year: number) {
     const saved=key?workspace.categorySuggestions?.[key]:undefined;
     if(merchant)categoryHints[event.id]=merchant;
     if(budgetCategory(event,overrides,rules))continue;
-    const suggestion=saved?.category&&categoryChoices[direction].includes(saved.category)?saved.category:null;
+    const suggestion=saved?.category&&!saved.rejected&&(saved.proposed||categoryChoices[direction].includes(saved.category))?saved.category:null;
     const categoryYear=Number(taxDate(event.date).slice(0,4));
-    if(merchant&&key&&!saved&&!candidatesSeen.has(key)){
+    // An unmatched merchant is asked again once the category list it was matched against has changed.
+    const stale=!!saved&&!saved.category&&!saved.rejected&&saved.basis!==categoryBases[direction];
+    if(merchant&&key&&(!saved||stale)&&!candidatesSeen.has(key)){
       candidatesSeen.add(key);
       categoryCandidates.push({direction,merchant});
     }
@@ -707,9 +711,13 @@ export function state(workspace: VaultWorkspace, year: number) {
     if(suggestion){
       const suggestedGroup=JSON.stringify([group,suggestion]);
       const prior=aiReviewed.get(suggestedGroup);
-      if(prior)prior.eventIds.push(event.id);
-      else aiReviewed.set(suggestedGroup,{direction,description:event.description,category:suggestion,eventIds:[event.id],
-        learnable:!!identity,transferable:canConfirmCashTransfer(event)});
+      if(prior){
+        prior.eventIds.push(event.id);
+        if(saved?.confidence!=='high')prior.confidence='low';
+        if(key&&!prior.suggestionKeys.includes(key))prior.suggestionKeys.push(key);
+      }else aiReviewed.set(suggestedGroup,{direction,description:event.description,category:suggestion,eventIds:[event.id],
+        learnable:!!identity,transferable:canConfirmCashTransfer(event),confidence:saved?.confidence==='high'?'high':'low',
+        proposed:!!saved?.proposed&&!categoryChoices[direction].includes(suggestion),suggestionKeys:key?[key]:[]});
       continue;
     }
     if(categoryYear!==year)continue;
@@ -724,7 +732,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
-  const aiReviewedCategories=[...aiReviewed.values()];
+  // Low-confidence and new-category suggestions come first so they get a look before Apply all.
+  const aiReviewedCategories=[...aiReviewed.values()].sort((a,b)=>Number(a.confidence==='high')-Number(b.confidence==='high')||Number(b.proposed)-Number(a.proposed));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
