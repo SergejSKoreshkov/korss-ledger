@@ -61,7 +61,7 @@ function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(v
   </section>;
 }
 
-export function OverviewHome({data, today, navigate}:{data:Data; today:string; navigate:(view:string)=>void}) {
+export function OverviewHome({data, today, navigate, addCash}:{data:Data; today:string; navigate:(view:string)=>void; addCash:()=>void}) {
   const investment = investmentAccounts(data.events,data.accounts);
   const portfolio = data.accountValues.filter(account=>investment.has(account.account));
   const cash = data.accountValues.filter(account=>!investment.has(account.account));
@@ -74,11 +74,28 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
   const reviewCount = data.groups.reduce((sum,group)=>sum+group.items.length,0);
   const pendingCategories=data.pendingCategoryYears.reduce((sum,item)=>sum+item.count,0);
   function total(accounts:Data['accountValues']) {
+    if (!accounts.length) return '—';
     return accounts.some(account=>account.amountEur!==null)
       ? eur.format(accounts.reduce((sum,account)=>sum+Number(account.amountEur??0),0))
-      : 'Unavailable';
+      : 'Not priced yet';
   }
+  const attention = [
+    reviewCount>0&&{label:`${reviewCount} records to review`,view:'review'},
+    pendingCategories>0&&{label:`${pendingCategories} categories to confirm`,view:'review'},
+    data.transferReview.length>0&&{label:`${data.transferReview.length} transfers to complete`,view:'review'},
+    waitingImports>0&&{label:`${waitingImports} imports awaiting confirmation`,view:'imports'},
+    missingPrices>0&&{label:`${missingPrices} positions without a price`,view:'assets'},
+  ].filter((item):item is {label:string;view:string}=>Boolean(item));
+  const empty = data.accountValues.length===0&&data.events.length===0;
   return <>
+    {empty&&<section className="panel getting-started">
+      <h2>Get started</h2>
+      <p>Your vault is empty. Import a bank or broker statement, or add a cash account with its current balance so spending you record has a starting point.</p>
+      <div className="attention-actions">
+        <button className="primary" onClick={()=>navigate('imports')}>Import a statement</button>
+        <button onClick={addCash}>Add cash account with opening balance</button>
+      </div>
+    </section>}
     <div className="home-metrics">
       <section><h2>Total account value</h2><strong>{total(data.accountValues)}</strong><small>{data.accountValues.filter(account=>account.amountEur!==null).length} of {data.accountValues.length} accounts valued</small></section>
       <section><h2>Cash balances</h2><strong>{total(cash)}</strong><button onClick={()=>navigate('accounts')}>View accounts</button></section>
@@ -88,13 +105,9 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
     <CashFlowChart data={data} today={today} navigate={navigate}/>
     <section className="panel attention-panel">
       <h2>Needs attention</h2>
-      <div className="attention-actions">
-        <button onClick={()=>navigate('review')}>{reviewCount} records to review</button>
-        {pendingCategories>0&&<button onClick={()=>navigate('review')}>{pendingCategories} categories to confirm</button>}
-        {data.transferReview.length>0&&<button onClick={()=>navigate('review')}>{data.transferReview.length} transfers to complete</button>}
-        <button onClick={()=>navigate('imports')}>{waitingImports} imports awaiting confirmation</button>
-        <button onClick={()=>navigate('assets')}>{missingPrices} positions without a price</button>
-      </div>
+      {attention.length?<div className="attention-actions">
+        {attention.map(item=><button key={item.label} onClick={()=>navigate(item.view)}>{item.label}</button>)}
+      </div>:<p className="muted">Nothing needs attention right now.</p>}
     </section>
   </>;
 }

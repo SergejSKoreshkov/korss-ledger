@@ -131,7 +131,7 @@ export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openI
           <div className="account-summary-name"><strong>{name}</strong> <span className="badge">{item.tracked?'Tracked':'Manual'}</span>
             {!!linked.length&&<span className="badge">VID linked</span>}<small>{source}{missing>0&&!item.report?' · '+missing+' unpriced positions':''}</small>
           </div>
-          <strong className="account-amount">{item.amountEur===null?'Unavailable':euro(Number(item.amountEur))}</strong>
+          <strong className="account-amount">{item.amountEur===null?'Not priced yet':euro(Number(item.amountEur))}</strong>
           <button type="button" className="account-edit-button" aria-label={'Edit '+name} title={'Edit '+name} aria-expanded={editing===id} onClick={()=>toggle(id)}><Pencil size={17} aria-hidden="true"/></button>
         </div>
         {editing===id&&<div className="account-inline-editor">
@@ -170,7 +170,7 @@ export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openI
       return <li key={id}>
         <div className="account-summary"><span className="account-swatch" aria-hidden="true"/>
           <div className="account-summary-name"><strong>{name}</strong> <span className="badge">VID only</span><small>{[record.type,record.opened&&'Opened '+record.opened,'Awaiting a Ledger account link'].filter(Boolean).join(' · ')}</small></div>
-          <strong className="account-amount">Unavailable</strong>
+          <strong className="account-amount">Not priced yet</strong>
           <button type="button" className="account-edit-button" aria-label={'Edit '+name} title={'Edit '+name} aria-expanded={editing===id} onClick={()=>toggle(id)}><Pencil size={17} aria-hidden="true"/></button>
         </div>
         {editing===id&&<div className="account-inline-editor"><VidAccountLink record={record} accounts={data.accounts} save={save} busy={busy} onSaved={()=>setEditing('')}/></div>}

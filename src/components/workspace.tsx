@@ -125,6 +125,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
   return ()=>{active=false;};
  },[vault,dataYear]);
  useEffect(()=>{setPage(0);},[year,transactionAccount,transactionSort]);
+ useEffect(()=>{if(!message)return;const timer=setTimeout(()=>setMessage(''),5000);return()=>clearTimeout(timer);},[message]);
  async function action(work:()=>Promise<unknown>,success='Saved'){
   setBusy(true);setError('');setMessage('');
   try{
@@ -261,7 +262,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    </header>
    <main id="workspace-main" tabIndex={-1}>
    {error&&!modal&&<div role="alert" className="notice error"><AlertCircle size={18}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss"><X size={15}/></button></div>}
-   {message&&<div role="status" className="notice success"><Check size={18}/>{message}<button onClick={()=>setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
+   {message&&<div role="status" className="notice success toast"><Check size={18}/>{message}<button onClick={()=>setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
    <div className="page-heading workspace-heading">
     <div><h1>{activeNav?.label}</h1>{descriptions[tab]&&<p>{descriptions[tab]}</p>}</div>
     {tab!=='transactions'&&yearViews.includes(tab)&&<label className="period-control">{tab==='taxes'?'Tax year':'Year'}<select value={year} onChange={event=>setYear(Number(event.target.value))}>
@@ -290,7 +291,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  </section>}
    {!data||data.year!==dataYear?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
    {tab==='overview'&&<>
-    <OverviewHome data={data} today={today} navigate={navTo}/>
+    <OverviewHome data={data} today={today} navigate={navTo} addCash={()=>setModal({type:'cash-balance',id:''})}/>
     <details className="panel overview-details"><summary>Account balances and cash-flow detail</summary>
      <Balance detailOnly key={data.year} editBalance={account=>setModal({type:'cash-balance',id:account})} entry={entry}
       data={data} navigate={navTo} openEvent={openEvent}/>
