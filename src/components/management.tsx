@@ -206,13 +206,16 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
       <button>Save matching names</button>
     </form>
     {direction==='spending'&&<details><summary>Built-in matching names</summary><dl>{categories.map(category=><div key={category}><dt className="category-label"><CategoryIcon category={category}/>{category}</dt><dd>{defaultCategoryMatches[category]?.join(', ') || 'Add matching names for this category.'}</dd></div>)}</dl></details>}
-    {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="account-editor category-rule-row" onSubmit={event=>{
-      event.preventDefault();
-      void save('categories/rule',{contains:rule.contains,direction,matchMode:rule.matchMode??'legacy',...Object.fromEntries(new FormData(event.currentTarget))});
-    }}>
-      <strong className="category-label"><CategoryIcon category={rule.category}/>{rule.contains}</strong>
-      <label>Category<select name="category" defaultValue={rule.category}>{categories.map(category=><option key={category}>{category}</option>)}</select></label>
-      <div><button>Update</button> <button type="button" onClick={()=>void remove(rule.id)}>Remove</button></div>
-    </form>)}
+    {data.rules.some(rule=>(rule.direction??'spending')===direction)&&<div className="category-rule-list">
+      <div className="category-rule-columns" aria-hidden="true"><span>Matching name</span><span>Category</span><span/></div>
+      {data.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=><form key={rule.id} className="category-rule-row" onSubmit={event=>{
+        event.preventDefault();
+        void save('categories/rule',{contains:rule.contains,direction,matchMode:rule.matchMode??'legacy',...Object.fromEntries(new FormData(event.currentTarget))});
+      }}>
+        <strong className="category-label"><CategoryIcon category={rule.category}/>{rule.contains}</strong>
+        <select name="category" aria-label={'Category for '+rule.contains} defaultValue={rule.category}>{categories.map(category=><option key={category}>{category}</option>)}</select>
+        <div className="category-rule-actions"><button>Update</button><button type="button" onClick={()=>void remove(rule.id)}>Remove</button></div>
+      </form>)}
+    </div>}
   </section>;
 }
