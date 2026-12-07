@@ -91,6 +91,7 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
       <div className="attention-actions">
         <button onClick={()=>navigate('review')}>{reviewCount} records to review</button>
         {pendingCategories>0&&<button onClick={()=>navigate('review')}>{pendingCategories} categories to confirm</button>}
+        {data.transferReview.length>0&&<button onClick={()=>navigate('review')}>{data.transferReview.length} transfers to complete</button>}
         <button onClick={()=>navigate('imports')}>{waitingImports} imports awaiting confirmation</button>
         <button onClick={()=>navigate('assets')}>{missingPrices} positions without a price</button>
       </div>

@@ -5,6 +5,7 @@ import Balance from './balance';
 import {OverviewHome,ReportsHome,SpendingHome} from './workspace-home';
 import {taxDate} from '@/lib/money';
 import {accountName} from '@/lib/catalog';
+import {TransferReview} from './transfer-review';
 import {CategoryIcon} from './category-icon';
 import {TransactionAccount} from './transaction-account';
 import {AssetLabel,useAssetLookup} from './asset-label';
@@ -164,7 +165,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
   if(input.transfer){
    const event=data?.events.find(item=>item.id===input.eventId);
    const transferYear=event?taxDate(event.date).slice(0,4):dataYear;
-   return action(()=>api('category/transfer?year='+transferYear,{eventId:input.eventId,matching:input.learn}),'Marked as transfer');
+   return action(()=>api('category/transfer?year='+transferYear,{eventId:input.eventId,matching:input.learn,
+    ...(input.peerId?{peerId:input.peerId}:input.account?{account:input.account}:{})}),'Marked as transfer');
   }
   return action(async()=>{
    const name=input.category??input.newCategory??'';
@@ -393,6 +395,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </section>
  </>}
  {tab==='review'&&<>
+  {data.year===year&&<TransferReview data={data} busy={busy} labelAccount={labelAccount} save={(path,body)=>action(()=>api(path,body),'Transfer updated')}
+   openEvent={id=>setModal({type:'event',id})}/>}
   {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress} confirm={confirmCategory}
    progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={()=>void action(async()=>{
     try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion}); }
@@ -426,7 +430,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.description}</h2>
  {modalEvent.symbol&&<AssetLabel assetKey={modalEvent.assetClass+':'+modalEvent.symbol} lookup={lookup}/>}
  <p>{taxDate(modalEvent.date)} · <TransactionAccount account={modalEvent.account} route={data.transfers[modalEvent.id]} label={labelAccount}/></p>
- {transferPeer&&<button className="text-button" onClick={()=>openEvent(transferPeer.peerId)}>Open matching transaction</button>}
+ {transferPeer?.peerId&&<button className="text-button" onClick={()=>openEvent(transferPeer.peerId)}>Open matching transaction</button>}
  {modalEvent.rawKind.startsWith('bank-')&&<form className="inline-form" onSubmit={async event=>{
  const form=event.currentTarget;
  event.preventDefault();

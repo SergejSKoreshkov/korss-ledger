@@ -2,11 +2,12 @@
 import {useId,useState} from 'react';
 import {ChevronDown,CheckCircle2} from 'lucide-react';
 import type {state} from '@/lib/vault-workspace';
+import {TransferSide,transferChoice} from './transfer-review';
 
 type Data=ReturnType<typeof state>;
 type ReviewItem=Data['pendingCategories'][number]&{suggestion?:string};
 type Direction='all'|ReviewItem['direction'];
-export type CategoryConfirmation={eventId:string;category?:string;newCategory?:string;transfer?:boolean;learn:boolean};
+export type CategoryConfirmation={eventId:string;category?:string;newCategory?:string;transfer?:boolean;peerId?:string;account?:string;learn:boolean};
 
 export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
  data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;analyze:()=>void;applyAll:()=>void;
@@ -58,14 +59,20 @@ function ReviewList({rows,data,busy,confirm,autoExpand}:{
  const current=expanded===null||expanded&&!visible.some(row=>row.eventId===expanded)?(autoExpand?visible[0]?.eventId:null):expanded;
  return <>
   <ul className="category-review-list">{visible.map(row=><CategoryRow key={row.eventId} row={row}
-   categories={row.direction==='income'?data.incomeCategories:data.spendingCategories}
+   categories={row.direction==='income'?data.incomeCategories:data.spendingCategories} data={data}
    open={current===row.eventId} toggle={()=>setExpanded(current===row.eventId?'':row.eventId)} busy={busy} confirm={confirm}/>)}</ul>
   {rows.length>limit&&<button type="button" className="category-review-more" onClick={()=>setLimit(limit+12)}>Show more groups</button>}
  </>;
 }
 
-function CategoryRow({row,categories,open,toggle,busy,confirm}:{row:ReviewItem;categories:string[];open:boolean;toggle:()=>void;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>}){
+function CategoryRow({row,categories,data,open,toggle,busy,confirm}:{row:ReviewItem;categories:string[];data:Data;open:boolean;toggle:()=>void;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>}){
  const [selection,setCategory]=useState<string|null>(null);
+ const [side,setSide]=useState('');
+ const event=data.events.find(item=>item.id===row.eventId);
+ const possible=data.transferReview.find(issue=>issue.eventId===row.eventId);
+ const outgoing=!!event&&event.legs.length===1&&event.legs[0].quantity.startsWith('-');
+ const labelAccount=(id:string)=>data.accounts.find(account=>account.account===id)?.displayName||id;
+ const sideChoice=transferChoice(side);
  const [creating,setCreating]=useState(false);
  const [transfer,setTransfer]=useState(false);
  const [learn,setLearn]=useState(true);
@@ -82,7 +89,7 @@ function CategoryRow({row,categories,open,toggle,busy,confirm}:{row:ReviewItem;c
    <form className="category-review-editor" onSubmit={async event=>{
     event.preventDefault();
     const fields=new FormData(event.currentTarget);
-    if(transfer&&!creating)await confirm({eventId:row.eventId,transfer:true,learn});
+    if(transfer&&!creating){if(sideChoice)await confirm({eventId:row.eventId,transfer:true,learn:learn&&!('peerId' in sideChoice),...sideChoice});}
     else await confirm({eventId:row.eventId,learn:row.learnable&&learn,...(creating?{newCategory:String(fields.get('name')??'')}:{category})});
    }}>
     <p className="category-review-description">{row.description}</p>
@@ -99,9 +106,11 @@ function CategoryRow({row,categories,open,toggle,busy,confirm}:{row:ReviewItem;c
       </select></label>}
      <div className="category-review-actions">
       <button type="button" disabled={busy} onClick={()=>setCreating(!creating)}>{creating?'Choose existing':'New category'}</button>
-      <button className="primary" disabled={busy||!creating&&!category&&!transfer}>{transfer&&!creating?'Mark as transfer':'Confirm category'}</button>
+      <button className="primary" disabled={busy||!creating&&!category&&!transfer||transfer&&!creating&&!sideChoice}>{transfer&&!creating?'Mark as transfer':'Confirm category'}</button>
      </div>
     </div>
+    {transfer&&!creating&&event&&<TransferSide issue={{account:event.account,missing:outgoing?'destination':'source',candidates:possible?.candidates??[]}}
+     accounts={data.accounts.map(account=>account.account)} labelAccount={labelAccount} value={side} onChange={setSide} busy={busy}/>}
     {(row.learnable||transfer&&!creating)&&<label className="category-learn-toggle"><input type="checkbox" checked={learn} disabled={busy} onChange={event=>setLearn(event.target.checked)}/>
       {transfer&&!creating?'Also apply to matching entries on this account this year':'Use for matching entries'}</label>}
    </form>

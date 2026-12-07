@@ -43,6 +43,39 @@ function learnCategoryRule(workspace:VaultWorkspace,direction:CategoryDirection,
   else if(prior.matchMode==='identity')prior.category=category;
 }
 
+function clearTransferDecision(workspace:VaultWorkspace,eventId:string){
+  const decisions=workspace.transferDecisions??={};
+  decisions.links=(decisions.links??[]).filter(link=>link.from!==eventId&&link.to!==eventId);
+  if(decisions.targets)delete decisions.targets[eventId];
+  decisions.dismissed=(decisions.dismissed??[]).filter(id=>id!==eventId);
+}
+
+const movementOf=(event:Event|undefined)=>event?.legs.length===1?D(event.legs[0].quantity):D(0);
+
+// A confirmed pair always names both sides: the outgoing entry is the source, the incoming one the destination.
+function saveTransferLink(workspace:VaultWorkspace,events:Event[],eventId:string,peerId:string){
+  const event=events.find(item=>item.id===eventId),peer=events.find(item=>item.id===peerId);
+  if(!event||!peer||event.account===peer.account)throw Error('Choose a matching entry on another account.');
+  const amount=movementOf(event),other=movementOf(peer);
+  if(amount.isZero()||other.isZero()||amount.isNegative()===other.isNegative())throw Error('A transfer needs one outgoing and one incoming entry.');
+  for(const id of [eventId,peerId]){
+    if(events.find(item=>item.id===id)?.transfer?.peerId&&!(workspace.transferDecisions?.links??[]).some(link=>link.from===id||link.to===id))
+      throw Error('One of these entries is already matched to another transfer.');
+    clearTransferDecision(workspace,id);
+  }
+  const decisions=workspace.transferDecisions??={};
+  decisions.links=[...decisions.links??[],amount.isNegative()?{from:eventId,to:peerId}:{from:peerId,to:eventId}];
+}
+
+function saveTransferTarget(workspace:VaultWorkspace,events:Event[],eventId:string,account:string){
+  const event=events.find(item=>item.id===eventId);
+  if(!event||movementOf(event).isZero())throw Error('Choose a transfer entry.');
+  if(event.account===account)throw Error('Choose a different account for the other side.');
+  clearTransferDecision(workspace,eventId);
+  const decisions=workspace.transferDecisions??={};
+  decisions.targets={...decisions.targets,[eventId]:{account}};
+}
+
 export function workspaceActions(vault: ClientVault) {
   return async function api(route: string, input?: unknown, method = 'POST') {
     const [path, query] = route.split('?');
@@ -170,7 +203,8 @@ export function workspaceActions(vault: ClientVault) {
         replaceRecord(workspace.reviews, item => item.eventId === data.eventId, {...previous, ...data, updatedAt: new Date().toISOString()});
         record(workspace, 'review.save', data);
       } else if (path==='category/transfer') {
-        const {eventId,matching}=z.strictObject({eventId:z.string().min(1),matching:z.boolean().default(false)}).parse(input);
+        const {eventId,matching,peerId,account}=z.strictObject({eventId:z.string().min(1),matching:z.boolean().default(false),
+          peerId:z.string().min(1).optional(),account:accountName.optional()}).parse(input);
         const {events}=state(workspace,year);
         const event=events.find(item=>item.id===eventId);
         if(!event||!canConfirmCashTransfer(event)||!taxDate(event.date).startsWith(String(year)))throw Error('Choose an imported cash entry in this year.');
@@ -186,8 +220,37 @@ export function workspaceActions(vault: ClientVault) {
           ...workspace.reviews.filter(item=>!ids.has(item.eventId)),
           ...[...ids].map(id=>({...reviewed.get(id),eventId:id,kind:'INTERNAL',note:reviewed.get(id)?.note??'Confirmed as a transfer between own accounts',updatedAt}))
         ];
-        record(workspace,'category.transfer',{eventId,count:ids.size});
+        if(peerId)saveTransferLink(workspace,events,eventId,peerId);
+        else if(account)for(const id of ids)saveTransferTarget(workspace,events,id,account);
+        record(workspace,'category.transfer',{eventId,count:ids.size,peerId:peerId??null,account:account??null});
         return {count:ids.size};
+      } else if (path==='transfers/link') {
+        const {eventId,peerId}=z.strictObject({eventId:z.string().min(1),peerId:z.string().min(1)}).parse(input);
+        saveTransferLink(workspace,state(workspace,year).events,eventId,peerId);
+        record(workspace,'transfer.link',{eventId,peerId});
+      } else if (path==='transfers/target') {
+        const {eventId,account}=z.strictObject({eventId:z.string().min(1),account:accountName}).parse(input);
+        saveTransferTarget(workspace,state(workspace,year).events,eventId,account);
+        record(workspace,'transfer.target',{eventId,account});
+      } else if (path==='transfers/dismiss') {
+        const {eventId}=z.strictObject({eventId:z.string().min(1)}).parse(input);
+        const event=state(workspace,year).events.find(item=>item.id===eventId);
+        if(!event)throw Error('Choose a transfer entry.');
+        clearTransferDecision(workspace,eventId);
+        if(event.kind==='INTERNAL'&&event.legs.length===1&&event.legs[0].asset.startsWith('cash:')&&event.sourceIds.length){
+          // An imported cash movement that is not a transfer goes back to everyday spending or income.
+          const previous=workspace.reviews.find(item=>item.eventId===eventId);
+          replaceRecord(workspace.reviews,item=>item.eventId===eventId,{...previous,eventId,
+            kind:movementOf(event).isNegative()?'EXPENSE':'INCOME',note:'Not a transfer between own accounts',updatedAt:new Date().toISOString()});
+        }else{
+          const decisions=workspace.transferDecisions??={};
+          decisions.dismissed=[...new Set([...decisions.dismissed??[],eventId])];
+        }
+        record(workspace,'transfer.dismiss',{eventId});
+      } else if (path==='transfers/clear') {
+        const {eventId}=z.strictObject({eventId:z.string().min(1)}).parse(input);
+        clearTransferDecision(workspace,eventId);
+        record(workspace,'transfer.clear',{eventId});
       } else if (path==='category/apply-ai') {
         const {version}=z.strictObject({version:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
         const data=state(workspace,year);

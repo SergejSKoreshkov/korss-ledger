@@ -6,7 +6,7 @@ import {categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerc
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
-import {linkTransfer,reconcileTransfers} from './transfers';
+import {applyTransferDecisions,linkTransfer,reconcileTransfers,transferIssues,type TransferDecisions} from './transfers';
 import {reviewGroups} from './review-groups';
 import {taxAiCase,type TaxAiTreatment} from './tax-review-ai';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
@@ -55,6 +55,7 @@ export type VaultWorkspace = {
   categoryOpenAiKey?:string;
   statementProfiles?:StatementProfile[];
   categorySuggestions?:Record<string,CategorySuggestion>;
+  transferDecisions?:TransferDecisions;
   taxAiSuggestions?:Record<string,TaxAiTreatment|null>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
@@ -533,10 +534,12 @@ export function state(workspace: VaultWorkspace, year: number) {
         batch.preview.accounts.flatMap(record=>typeof record?.account==='string'?[record.account.replace(/\s/g,'').toUpperCase()]:[]):[])
     ])
   ].filter(Boolean));
+  applyTransferDecisions(events,workspace.transferDecisions??{});
   reconcileTransfers(events,transferSourceRows(workspace),ownedAccounts,reviewMap);
   const fundingSources=reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
   const transfers=transactionTransferRoutes(events);
+  const transferReview=transferIssues(events,transferSourceRows(workspace),workspace.transferDecisions??{},new Set(bankInvestments.map(item=>item.event.id)));
   for (const event of events) {
     if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
     const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
@@ -732,6 +735,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)
     ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
+    transferReview,
     pendingCategories:[...pending.values()],
     aiReviewedCategories,
     aiReviewVersion:hash(JSON.stringify(aiReviewedCategories)),
