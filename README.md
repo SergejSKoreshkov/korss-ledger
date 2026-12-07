@@ -51,7 +51,7 @@ See [UX decisions and workflows](docs/ux.md) for daily entries, account manageme
 Read [statement coverage](docs/formats.md) and [tax and market data](docs/research.md) before relying on figures.
 
 ## Verification
-`npm test` runs the calculation and import tests. `npm run test:integration` creates a disposable real PostgreSQL database, deploys the migrations and checks private-key sign-in, replay rejection, account isolation, encrypted persistence and overlapping imports. The test needs port 5434 and a non-root OS user. `npm run verify:statements -- /path/to/original/exports` checks a local folder of supported exports and reports aggregate row counts. Original documents, personal identifiers, passwords and database contents are excluded from this source distribution.
+`npm test` runs the calculation and import tests, and `npm run lint` runs ESLint with the Next.js rules. GitHub Actions runs typecheck, lint, tests, build and the integration test on every push to main and every pull request. `npm run test:integration` creates a disposable real PostgreSQL database, deploys the migrations and checks private-key sign-in, replay rejection, account isolation, encrypted persistence and overlapping imports. The test needs port 5434 and a non-root OS user. `npm run verify:statements -- /path/to/original/exports` checks a local folder of supported exports and reports aggregate row counts. Original documents, personal identifiers, passwords and database contents are excluded from this source distribution.
 
 Portfolio analysis provides concentration, allocation, quote coverage and instrument history. See [design decisions and interpretation](docs/ghostfolio.md).
 

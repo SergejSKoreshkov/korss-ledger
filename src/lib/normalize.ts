@@ -2,7 +2,7 @@ import { D, numberText as num, dateText, assetKey, isFiat } from './money';
 import { hash } from './parser';
 import {ledgerWalletEvent} from './ledger-wallet';
 import {holdingsEvents} from './holdings-import';
-import type { SourceRow, Event, Kind, ReviewValue, BrokerLot } from './types';
+import type { SourceRow, Event, Kind, ReviewValue} from './types';
 const alias = (symbol: string) => ({ NTCOY:'NTCO', AVP:'NTCO', 'UNIT.OLD':'UNIT' }[symbol] || symbol);
 function base(row: SourceRow): Event {
  const r=row.data; const stock=row.format.startsWith('revolut');
