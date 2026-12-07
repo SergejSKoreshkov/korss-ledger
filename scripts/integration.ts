@@ -64,7 +64,9 @@ async function main() {
     assert.equal((await request('state', 'GET', first)).status, 404);
     const categoryInput=JSON.stringify({purpose:'classify',entries:[{merchant:'sample stationery',direction:'spending'}],
       categories:{spending:['Shopping'],income:[]}});
+    const statementInput=JSON.stringify({preferred:'bank-csv',columns:[{id:0,label:'Booked',type:'date'},{id:1,label:'Amount',type:'number'}]});
     assert.equal((await request('categories/ai','POST',{},categoryInput)).status,401);
+    assert.equal((await request('statements/ai','POST',{},statementInput)).status,401);
     const originalFetch=globalThis.fetch;
     const originalApiKey=process.env.OPENAI_API_KEY;
     try {
@@ -75,10 +77,19 @@ async function main() {
         assert.equal(url,'https://api.openai.com/v1/responses');
         const body=JSON.parse(String(options?.body));
         assert.equal(body.store,false);
-        assert.equal(body.input,categoryInput);
         const authorization=new Headers(options?.headers).get('Authorization');
         used.push(authorization??'');
         if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
+        if(body.text.format.name==='statement_mapping'){
+          const input=JSON.parse(body.input);
+          assert.deepEqual(input.columns,JSON.parse(statementInput).columns);
+          assert(!Object.hasOwn(input,'rows'));
+          return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({
+            target:'bank-csv',fields:[{field:'Date',id:0},{field:'Amount',id:1},{field:'Code',id:1},{field:'Description',id:99}],
+            dateStyle:'iso',amountStyle:'signed',decimal:'.'
+          })}]}]});
+        }
+        assert.equal(body.input,categoryInput);
         return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
           {merchant:'sample stationery',direction:'spending',category:'Shopping',confidence:'high',alias:'sample stationery'}
         ]})}]}]});
@@ -91,7 +102,10 @@ async function main() {
       assert.equal(personal.status,200);
       assert(!JSON.stringify(await personal.json()).includes(personalKey));
       process.env.OPENAI_API_KEY='fixture-only';
-      for(let i=0;i<6;i++){
+      const mapping=await request('statements/ai','POST',first,statementInput);
+      assert.equal(mapping.status,200);
+      assert.deepEqual((await mapping.json()).fields,[{field:'Date',id:0},{field:'Amount',id:1}]);
+      for(let i=0;i<5;i++){
         const result=await request('categories/ai','POST',first,categoryInput);
         assert.equal(result.status,200);
         assert.equal((await result.json())[0].category,'Shopping');

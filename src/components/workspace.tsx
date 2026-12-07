@@ -18,6 +18,8 @@ import {ReviewQueue} from './review';
 import {CategoryReview,type CategoryConfirmation} from './category-review';
 import {analyzeCategories,generateCategoryAlias} from '@/lib/category-ai-client';
 import {previewImport, state} from '@/lib/vault-workspace';
+import {statementInputFor,StatementMappingRequired} from '@/lib/statement-profiles';
+import {StatementProfiles,type MappingFile} from './statement-profiles';
 import {createExport, workspaceActions} from '@/lib/vault-operations';
 import type {ClientVault} from '@/lib/vault-client';
 
@@ -87,6 +89,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [taxSection,setTaxSection]=useState('readiness');
  const [importAccount,setImportAccount]=useState('');
  const [uploadErrors,setUploadErrors]=useState<string[]>([]);
+ const [mappingFiles,setMappingFiles]=useState<MappingFile[]>([]);
  const [portfolioAccount,setPortfolioAccount]=useState('');
  const [portfolioRange,setPortfolioRange]=useState<number|'all'>(90);
  const visibleHoldings=data?.holdings.filter(h=>!portfolioAccount||h.account===portfolioAccount)||[];
@@ -177,20 +180,26 @@ export default function Workspace({vault}:{vault:ClientVault}){
   if(!/^[a-zA-Z0-9_-]{1,40}$/.test(accountScope)){setError('Use up to 40 letters, numbers, underscores or hyphens in the account label.');return;}
   setBusy(true);setError('');setMessage('');
   const errors:string[]=[];
+  const toMap:MappingFile[]=[];
   try {
    const results=await vault.update(async workspace=>{
     const found:typeof preview=[];
     for(const file of Array.from(files)){
+     let bytes:Uint8Array|undefined;
      try{
       if(file.size>15*1024*1024)throw Error('Maximum upload size is 15 MB.');
-      const bytes=new Uint8Array(await file.arrayBuffer());
+      bytes=new Uint8Array(await file.arrayBuffer());
       const value=previewImport(workspace,file.name,bytes,accountScope,found.map(item=>item.id));
       if(!found.some(item=>item.id===value.id))found.push({...value,filename:file.name});
-     }catch(error){errors.push(file.name+': '+(error as Error).message);}
+     }catch(error){
+      if(bytes&&(error instanceof StatementMappingRequired||statementInputFor(file.name,bytes)))toMap.push({filename:file.name,bytes,scope:accountScope,reason:(error as Error).message});
+      else errors.push(file.name+': '+(error as Error).message);
+     }
     }
     return found;
    });
    setPreview(previous=>[...previous.filter(item=>!results.some(result=>result.id===item.id)),...results]);
+   setMappingFiles(previous=>[...previous,...toMap]);
    const count=results.filter(item=>item.status==='preview').length;
    if(count)setMessage(count===1?'1 statement ready to confirm':`${count} statements ready to confirm`);
    await load();
@@ -293,7 +302,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    <button onClick={()=>{setYear(data.pendingCategoryYears[0].year);navTo('review');}}>Review categories ({data.pendingCategoryYears.reduce((sum,item)=>sum+item.count,0)})</button></div></section>}
   <section className="upload-zone">
    <div className="upload-icon"><Upload aria-hidden="true"/></div><h2>Upload statements</h2>
-   <p>Swedbank, Revolut, Crypto.com, Ledger Wallet and holdings CSV, bank CAMT.053 XML, and VID EDS XML.</p>
+   <p>Upload CSV, XLS, XLSX, JSON, or a supported bank or VID XML export.</p>
    <div className="section-controls">
     <label>Statement account<select value={importAccount} onChange={event=>setImportAccount(event.target.value)}>
      <option value="">Use an account label</option>
@@ -304,12 +313,15 @@ export default function Workspace({vault}:{vault:ClientVault}){
     </select></label>
     {!importAccount&&<label>Account label<input value={scope} onChange={event=>setScope(event.target.value)} pattern="[a-zA-Z0-9_-]+" placeholder="main"/></label>}
    </div>
-   <label className="primary file-button">Choose files<input type="file" accept=".csv,.xml,.png,.jpg,.jpeg" multiple disabled={busy} onChange={event=>{
+   <label className="primary file-button">Choose files<input type="file" accept=".csv,.xls,.xlsx,.json,.xml,.png,.jpg,.jpeg" multiple disabled={busy} onChange={event=>{
     const files=Array.from(event.currentTarget.files??[]);event.currentTarget.value='';void upload(files);
    }}/></label>
    <small>Use the same account label for repeat exports and keep original Crypto.com filenames. Maximum 15 MB per file.</small>
    <details><summary>Supported file formats</summary><p>Upload original provider exports. Generic bank CSV requires Date, Description, Amount and Currency. Negative amounts are debits. Add Account, Reference and Kind where available.</p></details>
   </section>
+  <StatementProfiles vault={vault} profiles={data.statementProfiles} file={mappingFiles[0]??null} scope={importAccount||scope.trim()} busy={busy}
+   close={()=>setMappingFiles(previous=>previous.slice(1))} reload={load}
+   stage={(result,filename)=>setPreview(previous=>[...previous.filter(item=>item.id!==result.id),{...result,filename}])}/>
   {uploadErrors.length>0&&<section className="panel" role="alert"><h2>Files that need attention</h2><ul>{uploadErrors.map(item=><li key={item}>{item}</li>)}</ul><p>Fix the listed files and upload them again. You can confirm the files that were recognized.</p></section>}
   {preview.length>0&&<section className="panel">
    <div className="panel-title"><h2>Review import</h2><button className="primary" disabled={busy||preview.every(item=>item.status==='committed')}
@@ -319,6 +331,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
     const warnings=Array.isArray(item.preview.warnings)?item.preview.warnings as string[]:[];
     return <article className="import-preview" key={item.id}>
      <h3>{item.filename}</h3>
+     {typeof item.preview.profileName==='string'&&<small>Profile · {item.preview.profileName} · version {String(item.preview.profileVersion)}</small>}
      {item.status==='committed'?<p>Already imported</p>:item.preview.format==='eds-accounts'?
       <p>{Array.isArray(item.preview.accounts)?item.preview.accounts.length:0} VID account records found</p>:
       <dl><dt>New transactions</dt><dd>{String(item.preview.added??0)}</dd>

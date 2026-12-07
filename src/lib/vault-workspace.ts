@@ -13,6 +13,7 @@ import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
 import {hash, parseStatement} from './parser';
+import {matchingProfiles,profileSchema,readStatementTable,statementInputFor,StatementMappingRequired,type ProfileConfig,type StatementProfile} from './statement-profiles';
 import {decodeKey, encodeKey} from './vault-crypto';
 import type {AccountPolicy, Event, Format, FxValue, ReviewValue, SourceRow} from './types';
 
@@ -23,6 +24,7 @@ type ImportBatch = {
   scope: string;
   format: Format;
   status: 'preview' | 'committed';
+  profile?:StatementProfile;
   rowCount: number;
   raw: string;
   preview: Record<string, unknown>;
@@ -50,6 +52,7 @@ export type VaultWorkspace = {
   incomeCategories?: string[];
   categoryAiEnabled?:boolean;
   categoryOpenAiKey?:string;
+  statementProfiles?:StatementProfile[];
   categorySuggestions?:Record<string,CategorySuggestion>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
@@ -261,7 +264,25 @@ function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Ma
 }
 
 function readImport(batch: ImportBatch) {
-  return identifyRows(parseStatement(batch.filename, decodeKey(batch.raw), batch.scope).rows);
+  return identifyRows(parseStatement(batch.filename, decodeKey(batch.raw), batch.scope,batch.profile).rows);
+}
+
+export function prepareStatementProfile(workspace:VaultWorkspace,filename:string,bytes:Uint8Array,input:ProfileConfig,id?:string):StatementProfile {
+  const config=profileSchema.parse(input);
+  const table=readStatementTable(filename,bytes,config);
+  const existing=id?workspace.statementProfiles?.find(item=>item.id===id):null;
+  if(id&&!existing)throw Error('The saved profile no longer exists.');
+  if(!filename.toLowerCase().startsWith(config.filenamePrefix.toLowerCase()))throw Error('The example filename must match the prefix.');
+  const layout=profileSchema.parse({...config,input:table.input,headerRow:table.headerRow,delimiter:table.delimiter,recordPath:table.recordPath,headers:table.headers});
+  return {...layout,id:existing?.id??crypto.randomUUID(),version:(existing?.version??0)+1};
+}
+
+export function stageStatementProfile(workspace:VaultWorkspace,filename:string,bytes:Uint8Array,scope:string,input:ProfileConfig,id?:string){
+  const profile=prepareStatementProfile(workspace,filename,bytes,input,id);
+  const staged=previewImport(workspace,filename,bytes,scope,[],profile);
+  workspace.statementProfiles=(workspace.statementProfiles??[]).filter(item=>item.id!==profile.id);
+  workspace.statementProfiles.push(profile);
+  return staged;
 }
 
 const transferEvidenceCache=new WeakMap<VaultWorkspace['rows'],Map<string,SourceRow>>();
@@ -290,9 +311,21 @@ function transferSourceRows(workspace:VaultWorkspace){
   return rows;
 }
 
-export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[]) {
+export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[], explicitProfile?:StatementProfile) {
+  if(!/^[a-zA-Z0-9_-]{1,40}$/.test(scope))throw Error('Use up to 40 letters, numbers, underscores or hyphens in the account label.');
   const sha256 = hash(bytes);
-  let parsed = parseStatement(filename, bytes, scope);
+  const profiles=workspace.statementProfiles??[];
+  const matches=explicitProfile?[]:matchingProfiles(profiles,filename,bytes);
+  if(matches.length>1)throw new StatementMappingRequired('Several profiles match. Choose the correct one.');
+  if(!explicitProfile&&!matches.length&&profiles.some(profile=>profile.input===statementInputFor(filename,bytes)&&
+    profile.filenamePrefix&&filename.toLowerCase().startsWith(profile.filenamePrefix.toLowerCase())))throw new StatementMappingRequired('This file matches a saved filename prefix, but its columns have changed.');
+  const profile=explicitProfile??matches[0];
+  let parsed:ReturnType<typeof parseStatement>;
+  try{parsed=parseStatement(filename,bytes,scope,profile);}
+  catch(error){
+    if(profile&&!explicitProfile)throw new StatementMappingRequired(profile.name+': '+(error as Error).message);
+    throw error;
+  }
   if(parsed.format==='market-prices'&&scope!=='market'){
     scope='market';
     parsed=parseStatement(filename,bytes,scope);
@@ -309,16 +342,19 @@ export function previewImport(workspace: VaultWorkspace, filename: string, bytes
       ]);
       if(scopes.size===1&&!scopes.has(scope)){
         scope=[...scopes][0];
-        parsed=parseStatement(filename,bytes,scope);
+        parsed=parseStatement(filename,bytes,scope,profile);
       }
     }
   }
   const {format} = parsed;
   const rows = identifyRows(parsed.rows);
-  const summary = {...parsed.summary, detected: discover(normalize(parsed.rows)), warnings: parsed.warnings, sample: parsed.rows.slice(0, 5).map(r => r.data), format};
-  let batch = workspace.imports.find(item => item.sha256 === sha256 && item.scope === scope && item.format === format);
+  const summary = {...parsed.summary, detected: discover(normalize(parsed.rows)), warnings: parsed.warnings, sample: parsed.rows.slice(0, 5).map(r => r.data), format,
+    profileName:parsed.profile?.name,profileVersion:parsed.profile?.version};
+  let batch = workspace.imports.find(item => item.sha256 === sha256 && item.scope === scope && (item.format === format||item.status==='committed')&&
+    (item.status==='committed'||item.profile?.id===parsed.profile?.id&&item.profile?.version===parsed.profile?.version));
   if (!batch) {
-    batch = {id: crypto.randomUUID(), filename, sha256, scope, format, rowCount: rows.length, raw: encodeStatement(bytes), preview: summary, status: 'preview', createdAt: new Date().toISOString()};
+    batch = {id: crypto.randomUUID(), filename, sha256, scope, format, rowCount: rows.length, raw: encodeStatement(bytes), preview: summary, status: 'preview',
+      createdAt: new Date().toISOString(),...(parsed.profile?{profile:structuredClone(parsed.profile)}:{})};
     workspace.imports.push(batch);
   }
   const fingerprints = new Set(workspace.rows.filter(row => row.scope === scope && row.format === format).map(row => row.fingerprint));
@@ -397,7 +433,14 @@ export function commitImport(workspace: VaultWorkspace, ids: string[]) {
   const found = workspace.imports.filter(item => wanted.has(item.id));
   if (found.length !== wanted.size) throw Error('An import was not found.');
   const before = workspace.rows.length;
-  for (const item of found) item.status = 'committed';
+  const seen=new Set(workspace.imports.filter(item=>item.status==='committed').map(item=>JSON.stringify([item.scope,item.sha256])));
+  for(const item of found){
+    if(item.status==='committed')continue;
+    const key=JSON.stringify([item.scope,item.sha256]);
+    if(seen.has(key))throw Error('This statement already has a committed import in the selected account.');
+    seen.add(key);
+    item.status='committed';
+  }
   const count = rebuildRows(workspace);
   const added = count - before;
   const duplicates = found.reduce((sum, item) => sum + item.rowCount, 0) - added;
@@ -665,6 +708,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryHints,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
+    statementProfiles:workspace.statementProfiles??[],
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)

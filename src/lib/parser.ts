@@ -6,10 +6,18 @@ import {marketCsv} from './market-import';
 import {bankCsv, bankIdentityFields, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
 import {ledgerWalletCsv} from './ledger-wallet';
 import {holdingsCsv} from './holdings-import';
+import {detectsBuiltin,mapStatementTable,readStatementTable,StatementMappingRequired,statementInputFor,type StatementProfile} from './statement-profiles';
 import type { Format, ParsedFile, Row, SourceRow } from './types';
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(typeof value === 'string' ? utf8ToBytes(value) : value));
-export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main'): ParsedFile {
+export function parseStatement(filename: string, bytes: Uint8Array, scope = 'main', profile?:StatementProfile): ParsedFile {
  if (bytes.length > 15 * 1024 * 1024) throw new Error('Maximum upload size is 15 MB. Split larger exports by year.');
+ if(profile){
+  const table=readStatementTable(filename,bytes,profile);
+  if(profile.input!==table.input)throw Error('The saved profile expects a different file type.');
+  const parsed=parseTable(filename,mapStatementTable(table,profile),scope,profile.target);
+  for(const row of parsed.rows)row.line=table.lines[row.line-2]??row.line;
+  return {...parsed,profile};
+ }
  if (/\.(png|jpe?g)$/i.test(filename)) {
   const valid = bytes.length >= 8 && [137,80,78,71,13,10,26,10].every((value, index) => bytes[index] === value) || (bytes[0]===255 && bytes[1]===216);
   if (!valid) throw new Error('Invalid image.');
@@ -17,33 +25,49 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
  }
  const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, '');
  if (text.trimStart().startsWith('<')) return parseXml(text, scope);
- const delimiter = text.split(/\r?\n/, 1)[0].includes(';') ? ';' : ',';
- const csv: string[][] = parse(text, {delimiter, bom: true, skip_empty_lines: true, relax_column_count: true});
- if (!csv.length) throw new Error('Empty CSV.');
- const wallet = ledgerWalletCsv(csv, scope, hash);
- if (wallet) return wallet;
- const holdings = holdingsCsv(csv);
- if (holdings) return statementRows(holdings,'holdings-snapshot',scope);
+ const delimiter:','|';' = text.split(/\r?\n/, 1)[0].includes(';') ? ';' : ',';
+ const kind=statementInputFor(filename,bytes);
+ if(kind&&kind!=='csv')throw new StatementMappingRequired('Choose how this statement maps to Ledger.');
+ let csv:string[][];
+ try{csv=parse(text, {delimiter, bom:true,skip_empty_lines:true,relax_column_count:true,max_record_size:200000});}
+ catch(error){if(kind==='csv')throw new StatementMappingRequired('Check this CSV’s delimiter and header row.');throw error;}
+ if(!csv.length)throw Error('Empty CSV.');
+ const builtin=detectsBuiltin(filename,csv[0]);
+ if(builtin){
+  const pinned:StatementProfile={...builtin,delimiter,headers:csv[0],mapping:{...builtin.mapping,fields:builtin.mapping.fields.filter(entry=>csv[0].some(header=>header.trim().toLowerCase()===entry.column.toLowerCase()))}};
+  const mapped=mapStatementTable({headers:csv[0],rows:csv.slice(1),input:'csv',delimiter,headerRow:0,sheet:0,recordPath:[],lines:[]},pinned);
+  return {...parseTable(filename,mapped,scope,builtin.target),profile:pinned};
+ }
+ return parseTable(filename,csv,scope);
+}
+function parseTable(filename:string,csv:string[][],scope:string,target?:StatementProfile['target']):ParsedFile {
+ const wallet=target==='ledger-wallet'?ledgerWalletCsv(csv,scope,hash):null;
+ if(wallet)return wallet;
+ if(target==='ledger-wallet')throw Error('Map the required Ledger Wallet columns.');
+ const holdings=target?null:holdingsCsv(csv);
+ if(holdings)return statementRows(holdings,'holdings-snapshot',scope);
  let format: Format;
- if (csv[0][0] === 'Income from Sells') format = 'revolut-pnl';
- else if (csv[0].includes('Ticker') && csv[0].includes('FX Rate')) format = 'revolut-account';
- else if (csv[0].includes('Timestamp (UTC)') && csv[0].includes('Transaction Kind')) {
-  if (/^card_/i.test(filename)) format = 'cdc-card';
-  else if (/^cash_/i.test(filename)) format = 'cdc-cash';
-  else if (/^crypto_/i.test(filename)) format = 'cdc-crypto';
-  else throw new Error('Keep the original Crypto.com filename prefix: crypto_, cash_, or card_. Their headers are identical.');
- } else {
-  const prices = marketCsv(csv,filename);
+ if(target?.startsWith('cdc-')){
+  if(!['Timestamp (UTC)','Transaction Kind','Currency','Amount','Transaction Description'].every(header=>csv[0].includes(header)))throw Error('Map the required Crypto.com columns.');
+  format=target;
+ }
+ else if (!target&&csv[0][0] === 'Income from Sells') format = 'revolut-pnl';
+ else if (!target&&csv[0].includes('Ticker') && csv[0].includes('FX Rate')) format = 'revolut-account';
+ else if (!target&&csv[0].includes('Timestamp (UTC)')&&csv[0].includes('Transaction Kind')){
+  throw new StatementMappingRequired('Choose Crypto.com Wallet, Cash or Card. These exports share column names.');
+ }else{
+  const prices = target?null:marketCsv(csv,filename);
   if(prices)return statementRows(prices,'market-prices',scope);
-  const swedbank = swedbankCsv(csv);
+  const swedbank = target==='bank-swedbank'?swedbankCsv(csv):null;
   if (swedbank) {
    const parsed = statementRows(swedbank.transactions.map(item=>item.data),'bank-swedbank',scope);
    parsed.rows.forEach((row,index)=>row.line=swedbank.transactions[index].line);
    return {...parsed,warnings:swedbank.warnings,summary:{...parsed.summary,bankBalances:swedbank.bankBalances}};
   }
+  if(target==='bank-swedbank')throw Error('Map the required Swedbank columns.');
   const bank = bankCsv(csv);
   if (bank) return statementRows(bank,'bank-csv',scope);
-  throw Error('Unsupported CSV headers. Use a provider export or bank CSV with Date, Description, Amount and Currency.');
+  throw new StatementMappingRequired('Choose how this statement maps to Ledger.');
  }
  const rows: SourceRow[] = []; let header = csv[0]; let section=''; const occurrences = new Map<string, number>();
  for (let i=1;i<csv.length;i++) {
