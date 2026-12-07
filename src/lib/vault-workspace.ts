@@ -1,5 +1,5 @@
 import {discover} from './catalog';
-import {transactionTransferRoutes} from './transfer-routes';
+import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {categorySuggestionKey,reusableMerchant,safeMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
@@ -669,7 +669,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const aiCategories:Record<string,string>={};
   const categoryHints:Record<string,string>={};
   const pendingYears=new Map<number,number>();
-  const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;suggestion:string|null;learnable:boolean}>();
+  const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;suggestion:string|null;learnable:boolean;transferable:boolean}>();
   const sourceRows=transferSourceRows(workspace);
   for(const event of [...events].reverse()){
     const direction=budgetDirection(event);
@@ -697,7 +697,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     const group=direction+'|'+(identity||event.id);
     const prior=pending.get(group);
     if(prior)prior.count++;
-    else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,suggestion,learnable:!!identity});
+    else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,suggestion,learnable:!!identity,transferable:canConfirmCashTransfer(event)});
   }
   const expenses=expenseSummary(events,year,overrides,rules,aiCategories);
   const income=incomeSummary(events,year,overrides,rules,verifiedFx,aiCategories);

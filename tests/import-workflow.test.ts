@@ -618,3 +618,48 @@ test('shows both sides of manual and confirmed statement transfers without guess
   assert.deepEqual(data.transfers[ambiguous.id],{from:ambiguous.account,to:null});
   assert.equal(data.expenses.rows.length,0);
 });
+
+test('recognizes Krājrīks withdrawals in existing bank rows without changing deposits or interest',()=>{
+  const {workspace,add}=fixture();
+  const header='Date,Account,Description,Amount,Currency,Kind,Reference\n';
+  add('savings.csv',header+[
+    '2026-03-01,Checking,Example customer · Izmaksa no Krājrīka,50,EUR,,r1',
+    '2026-03-02,Checking,Interest on savings,1,EUR,,r2',
+    '2026-03-03,Checking,EUR Deposit,25,EUR,,r3'
+  ].join('\n'));
+  const current=state(workspace,2026);
+  const event=current.events.find(item=>item.description.endsWith('Izmaksa no Krājrīka'))!;
+  assert.equal(event.kind,'INTERNAL');
+  assert.deepEqual(current.transfers[event.id],{from:null,to:event.account});
+  assert.equal(current.income.rows.some(row=>row.eventId===event.id),false);
+  assert.equal(current.pendingCategories.some(row=>row.eventId===event.id),false);
+  assert.equal(current.events.find(item=>item.description==='EUR Deposit')?.kind,'INCOME');
+  assert.equal(current.income.total,'26.00');
+});
+
+test('category confirmation can mark imported cash deposits and debits as transfers within the selected scope',async()=>{
+  const {workspace,api,add}=fixture();
+  const header='Date,Account,Description,Amount,Currency,Kind,Reference\n';
+  add('bank.csv',header+[
+    '2026-03-01,Checking,EUR Deposit,-25,EUR,,r1',
+    '2026-03-02,Checking,EUR Deposit,-15,EUR,,r2',
+    '2026-03-03,Savings,EUR Deposit,-20,EUR,,r3',
+    '2026-03-04,Checking,EUR Deposit,10,EUR,,r4',
+    '2025-03-05,Checking,EUR Deposit,-5,EUR,,r5'
+  ].join('\n'));
+  const initial=state(workspace,2026);
+  const debit=initial.events.find(event=>event.date.startsWith('2026-03-01'))!;
+  const credit=initial.events.find(event=>event.date.startsWith('2026-03-04'))!;
+  assert.ok(initial.pendingCategories.some(row=>row.transferable&&row.description==='EUR Deposit'));
+  assert.deepEqual(await api('category/transfer?year=2026',{eventId:debit.id,matching:true}),{count:2});
+  assert.deepEqual(await api('category/transfer?year=2026',{eventId:credit.id}),{count:1});
+  const current=state(workspace,2026);
+  assert.equal(current.events.find(event=>event.id===debit.id)?.kind,'INTERNAL');
+  assert.deepEqual(current.transfers[debit.id],{from:debit.account,to:null});
+  assert.deepEqual(current.transfers[credit.id],{from:null,to:credit.account});
+  assert.equal(current.expenses.total,'20.00');
+  assert.equal(current.income.total,'0.00');
+  assert.equal(state(workspace,2025).expenses.total,'5.00');
+  assert.deepEqual(current.accountValues,initial.accountValues);
+  assert.equal(current.pendingCategories.some(row=>row.eventId===debit.id||row.eventId===credit.id),false);
+});

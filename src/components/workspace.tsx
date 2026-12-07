@@ -139,6 +139,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
   return {...result,fxUnavailable:fx.status==='rejected',categoryAiUnavailable:ai.status==='rejected'};
  }
  function confirmCategory(input:CategoryConfirmation){
+  if(input.transfer)return action(()=>api('category/transfer?year='+dataYear,{eventId:input.eventId,matching:input.learn}),'Marked as transfer');
   return action(async()=>{
    const name=input.category??input.newCategory??'';
    const alias=input.learn&&data?await generateCategoryAlias(vault,data,input.eventId,name).catch(()=>null):null;

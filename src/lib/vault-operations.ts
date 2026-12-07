@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {csv} from './csv';
 import {budgetDirection,categoryMatchText} from './engine';
+import {canConfirmCashTransfer} from './transfer-routes';
 import {merchantIdentity,reusableMerchant,validLearnedAlias} from './category-matching';
 import {openAiApiKey} from './category-ai';
 import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evolution';
@@ -136,6 +137,25 @@ export function workspaceActions(vault: ClientVault) {
         const previous = workspace.reviews.find(item => item.eventId === data.eventId);
         replaceRecord(workspace.reviews, item => item.eventId === data.eventId, {...previous, ...data, updatedAt: new Date().toISOString()});
         record(workspace, 'review.save', data);
+      } else if (path==='category/transfer') {
+        const {eventId,matching}=z.strictObject({eventId:z.string().min(1),matching:z.boolean().default(false)}).parse(input);
+        const {events}=state(workspace,year);
+        const event=events.find(item=>item.id===eventId);
+        if(!event||!canConfirmCashTransfer(event)||!taxDate(event.date).startsWith(String(year)))throw Error('Choose an imported cash entry in this year.');
+        const sameDescription=(value:string)=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
+        const description=sameDescription(event.description);
+        const reviewed=new Map(workspace.reviews.map(review=>[review.eventId,review]));
+        const matches=matching&&description?events.filter(item=>item.id!==eventId&&item.account===event.account&&item.rawKind===event.rawKind&&
+          item.kind===event.kind&&item.legs[0]?.asset===event.legs[0].asset&&canConfirmCashTransfer(item)&&
+          taxDate(item.date).startsWith(String(year))&&sameDescription(item.description)===description&&!reviewed.get(item.id)?.kind):[];
+        const ids=new Set([eventId,...matches.map(item=>item.id)]);
+        const updatedAt=new Date().toISOString();
+        workspace.reviews=[
+          ...workspace.reviews.filter(item=>!ids.has(item.eventId)),
+          ...[...ids].map(id=>({...reviewed.get(id),eventId:id,kind:'INTERNAL',note:reviewed.get(id)?.note??'Confirmed as a transfer between own accounts',updatedAt}))
+        ];
+        record(workspace,'category.transfer',{eventId,count:ids.size});
+        return {count:ids.size};
       } else if (path==='category/confirm') {
         const {eventId,category,newCategory,alias,learn}=z.strictObject({
           eventId:z.string().min(1),category:z.string().trim().min(1).max(60).optional(),
