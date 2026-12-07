@@ -62,6 +62,33 @@ async function main() {
     assert.equal((await request('vault', 'GET')).status, 401);
     assert.deepEqual(await (await request('vault', 'GET', first)).json(), {revision: 0, size: 0});
     assert.equal((await request('state', 'GET', first)).status, 404);
+    const categoryInput=JSON.stringify({purpose:'classify',entries:[{merchant:'sample stationery',direction:'spending'}],
+      categories:{spending:['Shopping'],income:[]}});
+    assert.equal((await request('categories/ai','POST',{},categoryInput)).status,401);
+    const originalFetch=globalThis.fetch;
+    const originalApiKey=process.env.OPENAI_API_KEY;
+    try {
+      process.env.OPENAI_API_KEY='fixture-only';
+      globalThis.fetch=async (url,options)=>{
+        assert.equal(url,'https://api.openai.com/v1/responses');
+        const body=JSON.parse(String(options?.body));
+        assert.equal(body.store,false);
+        assert.equal(body.input,categoryInput);
+        return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
+          {merchant:'sample stationery',direction:'spending',category:'Shopping',confidence:'high',alias:'sample stationery'}
+        ]})}]}]});
+      };
+      for(let i=0;i<8;i++){
+        const result=await request('categories/ai','POST',first,categoryInput);
+        assert.equal(result.status,200);
+        assert.equal((await result.json())[0].category,'Shopping');
+      }
+      assert.equal((await request('categories/ai','POST',first,categoryInput)).status,429);
+    } finally {
+      globalThis.fetch=originalFetch;
+      if(originalApiKey===undefined)delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY=originalApiKey;
+    }
     // An existing narrowly scoped OAuth grant must discover newly released tools.
     const {remote} = await import('../src/lib/mcp-remote');
     const bearer = randomBytes(32).toString('base64url');

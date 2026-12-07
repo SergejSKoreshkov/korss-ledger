@@ -2,6 +2,8 @@ import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
 import {marketRequest} from '@/lib/market-feeds';
 import {fetchMarket,fetchMarketIdentities} from '@/lib/market-provider';
+import {categoryAiRequest,requestCategorySuggestions} from '@/lib/category-ai';
+import {takeCategoryAiQuota} from '@/lib/category-ai-quota';
 import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
 import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
 import {vaultPartCount, vaultPartSize, vaultSizeLimit} from '@/lib/vault-transfer';
@@ -84,6 +86,21 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         try{return {points:await fetchMarket(input)};}
         catch{return {points:[],unavailable:true};}
       })));
+    }
+    if(path==='categories/ai'&&request.method==='POST'){
+      const owner=await accountFor(request);
+      if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
+      const key=process.env.OPENAI_API_KEY;
+      if(!key)return json({error:'Cloud AI is not configured for this deployment.'},503);
+      const bytes=await readCiphertext(request,8192);
+      if(!bytes)return json({error:'Invalid category request.'},400);
+      const input=categoryAiRequest.parse(JSON.parse(new TextDecoder().decode(bytes)));
+      if(!await takeCategoryAiQuota(owner))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
+      try{
+        return json(await requestCategorySuggestions(input,key,process.env.OPENAI_CATEGORY_MODEL||'gpt-4.1-mini'));
+      }catch{
+        return json({error:'Cloud AI did not return category matches. Local category matching is available.'},502);
+      }
     }
     const [resource, item, id, index, extra] = path.split('/');
     if (resource !== 'vault') return json({error: 'Not found.'}, 404);

@@ -15,6 +15,8 @@ import {Evolution} from './evolution';
 import {Portfolio} from './portfolio';
 import {Accounts,CashBalanceForm,CategorySettings,DailyEntry} from './management';
 import {ReviewQueue} from './review';
+import {CategoryReview,type CategoryConfirmation} from './category-review';
+import {analyzeCategories,generateCategoryAlias} from '@/lib/category-ai-client';
 import {previewImport, state} from '@/lib/vault-workspace';
 import {createExport, workspaceActions} from '@/lib/vault-operations';
 import type {ClientVault} from '@/lib/vault-client';
@@ -116,9 +118,12 @@ export default function Workspace({vault}:{vault:ClientVault}){
    const result=await work();
    await load();
    if(result&&typeof result==='object'&&'added' in result&&'duplicates' in result){
-    setMessage(`Imported ${result.added} transactions · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':''));
+    setMessage(`Imported ${result.added} transactions · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':'')+
+      ('categoryAiUnavailable' in result&&result.categoryAiUnavailable?' · Cloud AI unavailable. Unmatched entries are in Review.':''));
    }else if(result&&typeof result==='object'&&'saved' in result&&'remaining' in result){
     setMessage(`${result.saved} exchange rates added · ${result.remaining} still unavailable`);
+   }else if(result&&typeof result==='object'&&'categorized' in result){
+    setMessage(result.categorized?result.categorized+' merchant categories applied':'No confident matches. Confirm the remaining categories below.');
    }else setMessage(success);
    return true;
   }catch(error){setError((error as Error).message);return false;}
@@ -127,9 +132,15 @@ export default function Workspace({vault}:{vault:ClientVault}){
  async function confirmImports(ids:string[]){
   const result=await api('imports/commit',{ids});
   setPreview(previous=>previous.filter(item=>!ids.includes(item.id)));
-  try{await api('fx/sync?all=1&year='+year,{});}
-  catch{return {...result,fxUnavailable:true};}
-  return result;
+  const [fx,ai]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{}),analyzeCategories(vault,dataYear)]);
+  return {...result,fxUnavailable:fx.status==='rejected',categoryAiUnavailable:ai.status==='rejected'};
+ }
+ function confirmCategory(input:CategoryConfirmation){
+  return action(async()=>{
+   const name=input.category??input.newCategory??'';
+   const alias=input.learn&&data?await generateCategoryAlias(vault,data,input.eventId,name).catch(()=>null):null;
+   return api('category/confirm?year='+dataYear,{...input,alias});
+  },'Category confirmed');
  }
  const accountLabels=useMemo(()=>new Map(data?.accounts.map(account=>[account.account,account.displayName||accountName(account.account)])),[data]);
  const labelAccount=(id:string)=>accountLabels.get(id)||accountName(id);
@@ -231,7 +242,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
     </details>
    </>}
    {tab==='expenses'&&<SpendingHome data={data} period={period} setPeriod={setPeriod} account={spendingAccount} setAccount={setSpendingAccount} openEvent={openEvent} entry={entry}
-    changeCategory={(eventId,category)=>void action(()=>api('category',{eventId,category}),'Category updated')}/>}
+    changeCategory={(eventId,category)=>void confirmCategory({eventId,category,learn:true})}/>}
    {tab==='reports'&&<ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/>}
  {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} save={(path,body)=>action(()=>api(path,body))}/>}
  {tab==='assets'&&<>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
@@ -267,7 +278,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {tab==='reports'&&<section className="panel table-wrap"><div className="panel-title"><h2>Income by category</h2><strong>{money(data.income.total)}</strong></div>
  <div className="category-cards">{data.income.categories.map(c=><div key={c.name}><span className="category-label"><CategoryIcon category={c.name}/>{c.name}</span><strong>{money(c.total)}</strong></div>)}</div>
  <details><summary>Income transactions</summary><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Amount</th></tr></thead><tbody>
- {data.income.rows.map(r=><tr key={r.eventId}><td>{r.date}</td><td>{r.description}</td><td><span className="category-label"><CategoryIcon category={r.category}/><select aria-label={'Income category for '+r.description} value={r.category} onChange={e=>void action(()=>api('category',{eventId:r.eventId,category:e.target.value}))}>{data.incomeCategories.map(c=><option key={c}>{c}</option>)}</select></span></td><td>{r.missingFx?'FX needed':money(r.amount)}</td></tr>)}</tbody></table></details></section>}
+ {data.income.rows.map(r=><tr key={r.eventId}><td>{r.date}</td><td>{r.description}</td><td><span className="category-label"><CategoryIcon category={r.category}/><select aria-label={'Income category for '+r.description} value={r.pendingCategory?'':r.category} onChange={e=>void confirmCategory({eventId:r.eventId,category:e.target.value,learn:true})}>{r.pendingCategory&&<option value="" disabled>Needs category</option>}{data.incomeCategories.map(c=><option key={c}>{c}</option>)}</select></span></td><td>{r.missingFx?'FX needed':money(r.amount)}</td></tr>)}</tbody></table></details></section>}
  {tab==='taxes'&&<>
  <nav className="tax-navigation" aria-label="Tax sections">{[['readiness','Readiness'],['capital','Capital gains'],['income','Income'],['exports','Exports']].map(([id,label])=>
   <button key={id} aria-pressed={taxSection===id} onClick={()=>setTaxSection(id)}>{label}</button>)}</nav>
@@ -278,6 +289,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {taxSection==='income'&&<section className="panel"><div className="panel-title"><div><h2>Dividends, rewards and other income</h2><p>Classification and exemption evidence are saved with each record.</p></div><button onClick={()=>download('export/income')}><Download size={16}/>Income worksheet</button></div><div className="income-summary"><span>{data.tax.income.length} entries</span><span>{money(data.tax.otherIncome)} marked taxable income</span><span>{money(data.tax.otherIncomeEstimate)} planning tax</span></div><div className="compact-list">{data.tax.income.slice(0,50).map(i=><button key={i.eventId} onClick={()=>setModal({type:'event',id:i.eventId})}><span><strong>{i.symbol} · {i.description}</strong><small>{i.date}</small></span><span>{money(i.gross)} <em className={'badge '+(i.state==='unresolved'?'amber':'')}>{nice(i.state)}</em></span></button>)}</div>{data.tax.income.length>50&&<p className="footnote">Showing the first 50. All entries are included in the worksheet and transaction search.</p>}</section>}
  {taxSection==='readiness'&&<>{!!data.tax.accounts.length&&<section className="panel"><h2>Registered investment accounts</h2>{data.tax.accounts.map(a=><p key={a.account}>{a.account} · taxable withdrawals {money(a.income)} · remaining contributions {money(a.remainingContribution)} · {a.valid?'Evidence recorded':'Evidence needed'}</p>)}</section>}<section className="panel"><h2>2026 crypto transition</h2><p>A separate optional declaration concerns eligible crypto held on 31 December 2026, with a 10% levy on the prescribed market value. Its filing window is 1 April–31 May 2027 and payment deadline is 23 July 2027. It is not applied in these ordinary-sale calculations. Eligibility, six-month valuation and the new crypto investment-account rules require separate assessment.</p><a href="https://www.vid.gov.lv/lv/media/36009/download" target="_blank" rel="noreferrer">Read VID transition guidance</a></section><p className="footnote">DK XML draft targets VID DokDKv6; validate it in EDS before submitting. Annual-return income is exported as a review worksheet. Check statutory deadlines and holiday adjustments in EDS. Filing remains under your control.</p></>}</>}
  {tab==='imports'&&<>
+  {data.pendingCategoryYears.length>0&&<section className="panel"><div className="panel-title"><h2>Uncategorized transactions</h2>
+   <button onClick={()=>{setYear(data.pendingCategoryYears[0].year);navTo('review');}}>Review categories ({data.pendingCategoryYears.reduce((sum,item)=>sum+item.count,0)})</button></div></section>}
   <section className="upload-zone">
    <div className="upload-icon"><Upload aria-hidden="true"/></div><h2>Upload statements</h2>
    <p>Swedbank, Revolut, Crypto.com, Ledger Wallet and holdings CSV, bank CAMT.053 XML, and VID EDS XML.</p>
@@ -326,7 +339,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
    {!data.imports.length&&<Empty>Your imported statements will appear here.</Empty>}
   </section>
  </>}
- {tab==='review'&&<ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>}
+ {tab==='review'&&<>
+  <CategoryReview key={year} data={data} busy={busy} confirm={confirmCategory} analyze={()=>void action(
+   async()=>({categorized:await analyzeCategories(vault,dataYear)}))}/>
+  <ReviewQueue key={year} groups={data.groups} year={year} busy={busy} openEvent={id=>setModal({type:'event',id})} save={(path,body)=>action(()=>api(path,body))}/>
+ </>}
  {tab==='settings'&&<>
  <section className="panel"><h2>Appearance</h2><div className="section-controls"><label>Theme<select value={dark?'dark':'light'} disabled={busy}
  onChange={event=>{const theme=event.target.value as 'dark'|'light';void action(()=>vault.update(workspace=>{workspace.theme=theme;}));}}><option value="light">Light</option><option value="dark">Dark</option></select></label>

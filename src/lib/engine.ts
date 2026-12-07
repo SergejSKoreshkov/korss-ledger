@@ -1,6 +1,8 @@
 import { D, taxDate, assetKey, isFiat, roundMoney } from './money';
 import type { Event, FxValue, TaxLine, AccountPolicy } from './types';
 import Decimal from 'decimal.js';
+import {categoryMatchText,merchantIdentity,type CategoryDirection} from './category-matching';
+export {categoryMatchText} from './category-matching';
 type Lot = { quantity: Decimal; cost: Decimal|null; currency: string; acquired: string; warnings: string[] };
 export type TaxReport = ReturnType<typeof calculateYear>;
 export function exchange(amount: string, currency: string, date: string, rates: FxValue[]) {
@@ -184,20 +186,16 @@ export const defaultCategoryMatches:Record<string,string[]> = {
  Fees:['commission fee','bank fee','komisijas maksa','konta apkalpošanas maksa']
 };
 
-export function categoryMatchText(value:string) {
- return value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-}
-
 const defaultMatchers = Object.entries(defaultCategoryMatches).flatMap(([category,aliases])=>
  aliases.map(alias=>({category,match:' '+categoryMatchText(alias)+' '}))
 );
 
-export type CategoryRule = {contains:string;category:string;direction?:'spending'|'income';matchMode?:'phrase'|'merchant'};
+export type CategoryRule = {contains:string;category:string;direction?:CategoryDirection;matchMode?:'phrase'|'merchant'|'identity'};
 export const defaultIncomeCategories=['Salary','Dividends','Refunds','Sale','Grants','Awards','Other'];
 export function isBudgetIncome(event:Event){
  return event.kind==='INCOME'||event.kind==='DIVIDEND';
 }
-export function categorize(description:string,rules:CategoryRule[],direction:'spending'|'income'='spending') {
+export function matchCategory(description:string,rules:CategoryRule[],direction:CategoryDirection='spending') {
  const normalized=categoryMatchText(description);
  let best:{category:string;match:string}|undefined;
  const merchant=categoryMatchText(description.split(' · ',1)[0]);
@@ -205,28 +203,47 @@ export function categorize(description:string,rules:CategoryRule[],direction:'sp
   if((rule.direction??'spending')!==direction)continue;
   const match=categoryMatchText(rule.contains);
   const target=rule.matchMode==='merchant'?merchant:normalized;
-  const matches=rule.matchMode?(' '+target+' ').includes(' '+match+' '):target.includes(match);
+  const matches=rule.matchMode==='identity'?merchantIdentity(description)===match:
+    rule.matchMode?(' '+target+' ').includes(' '+match+' '):target.includes(match);
   if(match&&matches&&(!best||match.length>best.match.length))best={category:rule.category,match};
  }
  if(best)return best.category;
- if(direction==='income')return 'Other';
+ if(direction==='income'){
+  const incomeAliases=[['Salary',/\b(?:alga|darba samaksa|salary|payroll)\b/u],['Grants',/\b(?:stipendija|scholarship)\b/u]] as const;
+  return incomeAliases.find(([,pattern])=>pattern.test(normalized))?.[0]??null;
+ }
  const phrase=' '+normalized+' ';
- return defaultMatchers.find(item=>phrase.includes(item.match))?.category ?? 'Other';
+ return defaultMatchers.find(item=>phrase.includes(item.match))?.category ?? null;
 }
-export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {
- const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>({eventId:e.id,date:taxDate(e.date),description:e.description,category:overrides[e.id]||categorize(e.description,rules),amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null}));
+export function categorize(description:string,rules:CategoryRule[],direction:CategoryDirection='spending') {
+ return matchCategory(description,rules,direction)??'Other';
+}
+export function budgetDirection(event:Event):CategoryDirection|null {
+ return isBudgetIncome(event)?'income':['EXPENSE','REFUND'].includes(event.kind)?'spending':null;
+}
+export function budgetCategory(event:Event,overrides:Record<string,string>,rules:CategoryRule[],aiCategory?:string) {
+ const direction=budgetDirection(event);
+ if(!direction)return null;
+ return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction))||aiCategory||null;
+}
+export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],ai:Record<string,string>={}) {
+ const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>{
+  const category=budgetCategory(e,overrides,rules,ai[e.id]);
+  return {eventId:e.id,date:taxDate(e.date),description:e.description,category:category??'Other',pendingCategory:category===null,amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null};
+ });
  const categories=[...new Set([...defaultCategories,...rows.map(r=>r.category)])].map(name=>({name,total:roundMoney(rows.filter(r=>r.category===name).reduce((s,r)=>s.plus(r.amount),D(0)))}));
  const months=Array.from({length:12},(_,i)=>({month:i+1,total:roundMoney(rows.filter(r=>Number(r.date.slice(5,7))===i+1).reduce((s,r)=>s.plus(r.amount),D(0)))}));
  return {rows,categories,months,total:roundMoney(rows.reduce((s,r)=>s.plus(r.amount),D(0)))};
 }
 
 
-export function incomeSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],verifiedFx:Map<string,string>){
+export function incomeSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[],verifiedFx:Map<string,string>,ai:Record<string,string>={}){
  const rows=events.filter(e=>isBudgetIncome(e)&&taxDate(e.date).startsWith(String(year))).map(e=>{
   const date=taxDate(e.date),fx=verifiedFx.get(date+'|'+e.currency);
   const gross=e.valueEur??(fx&&D(fx).gt(0)?D(e.gross).div(fx).toFixed():null);
+  const category=budgetCategory(e,overrides,rules,ai[e.id]);
   return {eventId:e.id,account:e.account,date,description:e.description,
-   category:overrides[e.id]||(e.kind==='DIVIDEND'?'Dividends':categorize(e.description,rules,'income')),
+   category:category??'Other',pendingCategory:category===null,
    amount:gross,missingFx:gross===null};
  });
  const amounts=new Map<string,Decimal>();

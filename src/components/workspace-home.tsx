@@ -72,6 +72,7 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
   const net = income.reduce((sum,row)=>sum+(row.missingFx?0:Number(row.amount)),0)-expenses.reduce((sum,row)=>sum+(row.missingFx?0:Number(row.amount)),0);
   const waitingImports = data.imports.filter(item=>item.status==='preview').length;
   const reviewCount = data.groups.reduce((sum,group)=>sum+group.items.length,0);
+  const pendingCategories=data.pendingCategoryYears.reduce((sum,item)=>sum+item.count,0);
   function total(accounts:Data['accountValues']) {
     return accounts.some(account=>account.amountEur!==null)
       ? eur.format(accounts.reduce((sum,account)=>sum+Number(account.amountEur??0),0))
@@ -89,6 +90,7 @@ export function OverviewHome({data, today, navigate}:{data:Data; today:string; n
       <h2>Needs attention</h2>
       <div className="attention-actions">
         <button onClick={()=>navigate('review')}>{reviewCount} records to review</button>
+        {pendingCategories>0&&<button onClick={()=>navigate('review')}>{pendingCategories} categories to confirm</button>}
         <button onClick={()=>navigate('imports')}>{waitingImports} imports awaiting confirmation</button>
         <button onClick={()=>navigate('assets')}>{missingPrices} positions without a price</button>
       </div>
@@ -105,7 +107,10 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
   const received = income.reduce((sum,row)=>sum+(row.missingFx?0:Number(row.amount)),0);
   const missing = [...rows,...income].filter(row=>row.missingFx).length;
   const categories = new Map<string,number>();
-  for (const row of rows) if (!row.missingFx) categories.set(row.category,(categories.get(row.category)??0)+Number(row.amount));
+  for (const row of rows) if (!row.missingFx) {
+    const category=row.pendingCategory?'Uncategorized':row.category;
+    categories.set(category,(categories.get(category)??0)+Number(row.amount));
+  }
   const activity = [...rows.map(row=>({...row,kind:'Expense'})),...income.map(row=>({...row,kind:'Income'}))]
     .sort((a,b)=>b.date.localeCompare(a.date)||String(events.get(b.eventId)?.date).localeCompare(String(events.get(a.eventId)?.date)));
   const today = taxDate(new Date().toISOString());
@@ -137,7 +142,8 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
               <strong>{row.missingFx?'FX needed':eur.format(Number(row.amount)*(row.kind==='Expense'?-1:1))}</strong>
             </button>
             <label className="activity-category"><span className="sr-only">Category for {row.description}</span>
-              <select value={row.category} onChange={event=>changeCategory(row.eventId,event.target.value)}>
+              <select value={row.pendingCategory?'':row.category} onChange={event=>changeCategory(row.eventId,event.target.value)}>
+                {row.pendingCategory&&<option value="" disabled>Needs category</option>}
                 {(row.kind==='Expense'?data.spendingCategories:data.incomeCategories).map(name=><option key={name}>{name}</option>)}
               </select>
             </label>

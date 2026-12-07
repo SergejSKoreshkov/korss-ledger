@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {csv} from './csv';
-import {categoryMatchText} from './engine';
+import {budgetDirection,categoryMatchText} from './engine';
+import {merchantIdentity,reusableMerchant,validLearnedAlias} from './category-matching';
 import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evolution';
 import {D,taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
@@ -134,6 +135,37 @@ export function workspaceActions(vault: ClientVault) {
         const previous = workspace.reviews.find(item => item.eventId === data.eventId);
         replaceRecord(workspace.reviews, item => item.eventId === data.eventId, {...previous, ...data, updatedAt: new Date().toISOString()});
         record(workspace, 'review.save', data);
+      } else if (path==='category/confirm') {
+        const {eventId,category,newCategory,alias,learn}=z.strictObject({
+          eventId:z.string().min(1),category:z.string().trim().min(1).max(60).optional(),
+          newCategory:z.string().trim().min(1).max(60).optional(),alias:z.string().max(80).nullable().optional(),learn:z.boolean().default(true)
+        }).refine(data=>!!data.category!==!!data.newCategory).parse(input);
+        const data=state(workspace,year);
+        const event=data.events.find(item=>item.id===eventId);
+        if(!event)throw Error('Transaction not found.');
+        const direction=budgetDirection(event);
+        if(!direction)throw Error('Choose a spending or income transaction.');
+        const field=direction==='income'?'incomeCategories':'spendingCategories';
+        const name=newCategory??category!;
+        const existing=data[field].find(item=>item.toLowerCase()===name.toLowerCase());
+        if(!newCategory&&!existing)throw Error('Choose an existing category.');
+        const selected=existing??name;
+        if(!existing)workspace[field]=[...(workspace[field]??[]),selected];
+        replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:selected});
+        const identity=reusableMerchant(event.description);
+        if(identity&&learn){
+          const hint=data.categoryHints[eventId];
+          const phrase=alias&&hint&&validLearnedAlias(hint,alias)&&(' '+merchantIdentity(event.description)+' ').includes(' '+alias+' ')?alias:null;
+          const choice=phrase&&phrase!==identity?{contains:phrase,matchMode:'merchant' as const}:{contains:identity,matchMode:'identity' as const};
+          const existingRule=(contains:string)=>workspace.rules.find(item=>(item.direction??'spending')===direction&&
+            categoryMatchText(item.contains)===contains);
+          const rule=existingRule(choice.contains)?{contains:identity,matchMode:'identity' as const}:choice;
+          const prior=existingRule(rule.contains);
+          if(!prior)workspace.rules.push({id:crypto.randomUUID(),...rule,category:selected,direction});
+          else if(prior.matchMode==='identity')prior.category=selected;
+        }
+      } else if(path==='categories/ai-preference'){
+        workspace.categoryAiEnabled=z.strictObject({enabled:z.boolean()}).parse(input).enabled;
       } else if (path === 'category') {
         const {eventId, category, contains} = z.object({eventId: z.string(), category: z.string().min(1).max(60), contains: z.string().max(100).optional()}).parse(input);
         replaceRecord(workspace.categories, item => item.eventId === eventId, {eventId, category});
@@ -149,7 +181,7 @@ export function workspaceActions(vault: ClientVault) {
         workspace[field]=[...(workspace[field]??[]),name];
       } else if (path === 'categories/rule') {
         const {contains, category, direction, matchMode} = z.object({contains:z.string().trim().min(2).max(3000),category:z.string().trim().min(1).max(60),
-          direction:z.enum(['spending','income']).default('spending'),matchMode:z.enum(['phrase','merchant','legacy']).default('phrase')}).parse(input);
+          direction:z.enum(['spending','income']).default('spending'),matchMode:z.enum(['phrase','merchant','identity','legacy']).default('phrase')}).parse(input);
         const aliases = [...new Set(contains.split(/\r?\n/).map(line=>line.trim()).filter(Boolean))];
         if (!aliases.length || aliases.length>30 || aliases.some(alias=>alias.length>100||categoryMatchText(alias).length<2)) {
           throw Error('Enter up to 30 matching names, one per line, with 2 to 100 characters each.');

@@ -31,7 +31,7 @@ const reportedBalance=updateCashBalance.extend({source:z.string().trim().min(2).
 const incomeCategory=merchantDecision;
 const directions=z.enum(['spending','income']);
 const categoryRule=z.strictObject({direction:directions,category:z.string().trim().min(1).max(60),contains:z.string().trim().min(2).max(100),
- matchMode:z.enum(['merchant','phrase']).default('merchant')});
+ matchMode:z.enum(['merchant','phrase','identity']).default('merchant')});
 const ruleId=z.strictObject({id:z.string().regex(/^[A-Za-z0-9_-]{1,120}$/)});
 const datedAccount=z.strictObject({...pageArgs,date:z.iso.date(),account:identifier.optional()});
 const today=()=>taxDate(new Date().toISOString());

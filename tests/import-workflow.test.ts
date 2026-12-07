@@ -7,6 +7,7 @@ import {parseStatement} from '../src/lib/parser';
 import {taxDate} from '../src/lib/money';
 import {shiftDay} from '../src/lib/price-history';
 import {planMarkets} from '../src/lib/market-sync';
+import {categoryAiRequest,sanitizeCategorySuggestions} from '../src/lib/category-ai';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -23,6 +24,48 @@ function fixture() {
   };
   return {workspace,api,add};
 }
+
+test('confirms unmatched categories, learns across years, and preserves explicit overrides',async()=>{
+  const {workspace,api,add}=fixture();
+  add('bank.csv','Date,Description,Amount,Currency\n'+
+    '2025-01-03,Anvil Makers 042,-30,EUR\n2026-01-03,Anvil Makers 451,-20,EUR\n2026-01-04,Anvil Makers 462,5,EUR\n2026-01-05,Anvil Makers 479,-15,EUR\n');
+  const first=state(workspace,2026);
+  assert.equal(first.pendingCategories.find(group=>group.direction==='spending')?.count,2);
+  const pin=first.events.find(event=>event.description==='Anvil Makers 451')!;
+  await api('category/confirm',{eventId:pin.id,category:'Other',learn:false});
+  const next=first.events.find(event=>event.description==='Anvil Makers 479')!;
+  await api('category/confirm',{eventId:next.id,newCategory:'Workshop'});
+  assert.equal(state(workspace,2025).expenses.rows[0].category,'Workshop');
+  assert.equal(state(workspace,2026).pendingCategories.find(group=>group.direction==='income')?.count,1);
+  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===pin.id)?.pendingCategory,false);
+  await api('categories/rule',{contains:'anvil makers',direction:'spending',category:'Shopping',matchMode:'identity'});
+  assert.equal(state(workspace,2025).expenses.rows[0].category,'Shopping');
+  assert.equal(state(workspace,2026).expenses.rows.find(row=>row.eventId===next.id)?.category,'Workshop');
+});
+
+test('only accepts requested AI matches and safe aliases; unfamiliar labels stay pending',()=>{
+  const {workspace,add}=fixture();
+  add('bank.csv','Date,Description,Amount,Currency,Merchant\n'+
+    '2026-02-01,Electra Local · private memo,-40,EUR,Electra Local\n'+
+    '2026-02-02,Other Payer · confidential memo,20,EUR,Other Payer\n'+
+    '2026-02-03,Personal memo with reference,-5,EUR,Private Ref 1234\n');
+  const data=state(workspace,2026);
+  const entries=data.categoryCandidates;
+  assert.deepEqual(entries,[{direction:'income',merchant:'other payer'},{direction:'spending',merchant:'electra local'}]);
+  const request=categoryAiRequest.parse({purpose:'classify',entries,categories:{spending:['Subscriptions'],income:['Salary']}});
+  const result=sanitizeCategorySuggestions(request,[
+    {...entries[1],category:'Subscriptions',confidence:'high',alias:'electra'},
+    {...entries[0],category:'Salary',confidence:'low',alias:'other payer'},
+    {merchant:'unrequested',direction:'income',category:'Salary',confidence:'high',alias:null}
+  ]);
+  assert.equal(result.length,2);
+  assert.equal(result[0].alias,null);
+  workspace.categorySuggestions=Object.fromEntries(result.map(item=>[item.direction+'|'+item.merchant,item]));
+  const resolved=state(workspace,2026);
+  assert.equal(resolved.expenses.rows.find(row=>row.description.startsWith('Electra'))?.category,'Subscriptions');
+  assert.equal(resolved.pendingCategories.find(group=>group.direction==='income')?.suggestion,'Salary');
+  assert(resolved.pendingCategories.some(group=>group.description.includes('Personal memo')));
+});
 
 test('imports named positions and dated prices without creating buys or duplicating holdings',()=>{
   const {workspace,add}=fixture();

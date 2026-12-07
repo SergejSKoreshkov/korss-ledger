@@ -1,7 +1,8 @@
 import {discover} from './catalog';
 import {transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
-import {calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
+import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
+import {categorySuggestionKey,reusableMerchant,safeMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
@@ -47,6 +48,8 @@ export type VaultWorkspace = {
   mcpPermissions?: string[];
   spendingCategories?: string[];
   incomeCategories?: string[];
+  categoryAiEnabled?:boolean;
+  categorySuggestions?:Record<string,CategorySuggestion>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
   cashBalances?: CashBalance[];
@@ -265,17 +268,19 @@ function transferSourceRows(workspace:VaultWorkspace){
   const cached=transferEvidenceCache.get(workspace.rows);
   if(cached)return cached;
   const rows=new Map(workspace.rows.map(row=>[row.fingerprint,row] as [string,SourceRow]));
-  const legacyBatches=new Set(workspace.rows.filter(row=>row.format.startsWith('bank-')&&row.data.CounterpartyAccount===undefined).map(row=>row.batchId));
+  const legacyBatches=new Set(workspace.rows.filter(row=>row.format.startsWith('bank-')&&
+    (row.data.CounterpartyAccount===undefined||row.data.CategoryMerchant===undefined)).map(row=>row.batchId));
   if(legacyBatches.size){
     const identities=new Map(workspace.identities.map(item=>[item.key,item.fingerprint]));
     for(const batch of workspace.imports){
       if(batch.status!=='committed'||!legacyBatches.has(batch.id))continue;
       try{
         for(const {key,row} of readImport(batch)){
-          if(!row.data.CounterpartyAccount)continue;
+          if(!row.data.CounterpartyAccount&&!row.data.CategoryMerchant)continue;
           const fingerprint=identities.get(key)??row.fingerprint;
           const saved=rows.get(fingerprint);
-          if(saved)rows.set(fingerprint,{...saved,data:{...saved.data,CounterpartyAccount:row.data.CounterpartyAccount}});
+          if(saved)rows.set(fingerprint,{...saved,data:{...saved.data,
+            CounterpartyAccount:saved.data.CounterpartyAccount??row.data.CounterpartyAccount,CategoryMerchant:saved.data.CategoryMerchant??row.data.CategoryMerchant}});
         }
       }catch{ /* Keep existing transactions readable if an older source cannot be reparsed. */ }
     }
@@ -605,9 +610,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     return {account,tracked:trackedAccounts.has(account),amountEur:report?.amountEur??reconstructed,reconstructed,report,savedReport:saved??null,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
-  const expenses = expenseSummary(events, year, Object.fromEntries(workspace.categories.map(item => [item.eventId, item.category])), rules);
   const groups = reviewGroups(events, year);
-  const income=incomeSummary(events,year,Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category])),rules,verifiedFx);
   const incomeIds=new Set(events.filter(isBudgetIncome).map(event=>event.id));
   const names=(direction:'spending'|'income')=>[
     ...workspace.rules.filter(rule=>(rule.direction??'spending')===direction).map(rule=>rule.category),
@@ -615,16 +618,58 @@ export function state(workspace: VaultWorkspace, year: number) {
   ];
   const spendingCategories=[...new Set([...defaultCategories,...(workspace.spendingCategories??[]),...names('spending')])];
   const incomeCategories=[...new Set([...defaultIncomeCategories,...(workspace.incomeCategories??[]),...names('income')])];
+  const overrides=Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category]));
+  const categoryChoices={spending:spendingCategories,income:incomeCategories};
+  const categoryCandidates:{merchant:string;direction:CategoryDirection}[]=[];
+  const candidatesSeen=new Set<string>();
+  const aiCategories:Record<string,string>={};
+  const categoryHints:Record<string,string>={};
+  const pendingYears=new Map<number,number>();
+  const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;suggestion:string|null;learnable:boolean}>();
+  const sourceRows=transferSourceRows(workspace);
+  for(const event of [...events].reverse()){
+    const direction=budgetDirection(event);
+    if(!direction)continue;
+    const source=sourceRows.get(event.sourceIds[0]);
+    const merchant=safeMerchantHint(source?.data.CategoryMerchant||source?.data.Counterparty||
+      (source?.format==='cdc-card'?source.data['Transaction Description']:undefined));
+    const key=merchant?categorySuggestionKey(direction,merchant):null;
+    const saved=key?workspace.categorySuggestions?.[key]:undefined;
+    if(merchant)categoryHints[event.id]=merchant;
+    if(budgetCategory(event,overrides,rules))continue;
+    const suggestion=saved?.category&&categoryChoices[direction].includes(saved.category)?saved.category:null;
+    if(suggestion&&saved?.confidence==='high'){
+      aiCategories[event.id]=suggestion;
+      continue;
+    }
+    if(merchant&&key&&!saved&&!candidatesSeen.has(key)){
+      candidatesSeen.add(key);
+      categoryCandidates.push({direction,merchant});
+    }
+    const categoryYear=Number(taxDate(event.date).slice(0,4));
+    pendingYears.set(categoryYear,(pendingYears.get(categoryYear)??0)+1);
+    if(categoryYear!==year)continue;
+    const identity=reusableMerchant(event.description);
+    const group=direction+'|'+(identity||event.id);
+    const prior=pending.get(group);
+    if(prior)prior.count++;
+    else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,suggestion,learnable:!!identity});
+  }
+  const expenses=expenseSummary(events,year,overrides,rules,aiCategories);
+  const income=incomeSummary(events,year,overrides,rules,verifiedFx,aiCategories);
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    categoryCandidates,categoryHints,categoryAiEnabled:workspace.categoryAiEnabled===true,
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)
     ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
+    pendingCategories:[...pending.values()],
+    pendingCategoryYears:[...pendingYears].sort(([a],[b])=>b-a).map(([year,count])=>({year,count})),
     statistics: {events: events.length, rawRows: rows.length, valuedAssets: holdings.filter(h => h.value !== null).length,
       unpricedAssets: holdings.filter(h => h.value === null).length, portfolioValue: accountValues.reduce((sum, item) => sum.plus(item.amountEur || 0), D(0)).toFixed(2)}
   };

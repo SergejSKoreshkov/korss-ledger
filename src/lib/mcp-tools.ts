@@ -32,7 +32,7 @@ export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:str
   if(name==='merchant_review'){
     const {year,offset}=yearArgs.extend({offset:z.number().int().min(0).default(0)}).parse(args);
     const data=state(w,year);
-    const merchants=Array.from(new Set(data.expenses.rows.filter(x=>x.category==='Other').map(x=>x.description.slice(0,160)))).sort();
+    const merchants=Array.from(new Set(data.expenses.rows.filter(x=>x.pendingCategory).map(x=>x.description.slice(0,160)))).sort();
     return {categories:data.spendingCategories,merchants:merchants.slice(offset,offset+25),total:merchants.length};
   }
   if(name!=='add_merchant_rule'){

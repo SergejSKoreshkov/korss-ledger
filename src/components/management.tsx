@@ -185,6 +185,9 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
   const categories=direction==='income'?data.incomeCategories:data.spendingCategories;
   return <section className="panel category-settings">
     <h2>Categories and rules</h2>
+    <label><input type="checkbox" checked={data.categoryAiEnabled}
+      onChange={event=>void save('categories/ai-preference',{enabled:event.target.checked})}/> Use cloud AI for category matching</label>
+    <p>Cloud AI sends selected merchant or payer names and category names to OpenAI. Matching rules and confirmations are stored in your encrypted workspace.</p>
     <label>Transaction direction<select value={direction} onChange={event=>setDirection(event.target.value==='income'?'income':'spending')}><option value="spending">Spending</option><option value="income">Income</option></select></label>
     <p>Rules apply to matching imported transactions, including past transactions. A category chosen on an individual transaction takes priority.</p>
     <form className="inline-form category-create-form" onSubmit={async event=>{

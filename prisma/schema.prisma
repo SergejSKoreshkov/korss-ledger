@@ -130,6 +130,12 @@ model VaultAccount {
   uploads    VaultUploadPart[]
 }
 
+model CategoryAiQuota {
+  key   String @id
+  day   String
+  count Int
+}
+
 model VaultChallenge {
   nonce     String   @id
   publicKey String

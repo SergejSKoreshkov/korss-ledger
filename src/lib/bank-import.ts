@@ -28,10 +28,10 @@ function bankDate(value: string) {
   return day;
 }
 
-export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount');
+export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount'&&name!=='CategoryMerchant');
 const bankAccountNumber=(value:string)=>value.replace(/\s/g,'').toUpperCase();
 
-function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = '', counterparty = ''): Row {
+function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = '', counterparty = '', merchant = ''): Row {
   const value = amount.trim().replace(/\s/g, '').replace(',', '.');
   const code = currency.trim().toUpperCase();
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(value) || !/^[A-Z]{3}$/.test(code)) throw Error('Bank entries require a signed amount and a three-letter currency.');
@@ -40,7 +40,7 @@ function bankRow(date: string, amount: string, currency: string, description: st
     throw Error('Bank CSV Kind must agree with the amount sign.');
   }
   return {Date: bankDate(date), Amount: D(value).toFixed(), Currency: code, Description: description.trim() || 'Bank entry',
-    Account: bankAccountNumber(account), Reference: reference.trim(), Kind: kind, CounterpartyAccount:bankAccountNumber(counterparty)};
+    Account: bankAccountNumber(account), Reference: reference.trim(), Kind: kind, CounterpartyAccount:bankAccountNumber(counterparty), CategoryMerchant:merchant};
 }
 
 export function bankCsv(columns: string[][]): Row[] | null {
@@ -51,7 +51,7 @@ export function bankCsv(columns: string[][]): Row[] | null {
   return entries.map((entry, index) => {
     if (entry.length !== keys.length) throw Error('Bank CSV row ' + (index + 2) + ' does not match the header.');
     const get = (key: string) => entry[keys.indexOf(key)]?.trim() ?? '';
-    return bankRow(get('date'), get('amount'), get('currency'), get('description'), get('account'), get('reference'), get('kind').toLowerCase(),get('counterparty account'));
+    return bankRow(get('date'), get('amount'), get('currency'), get('description'), get('account'), get('reference'), get('kind').toLowerCase(),get('counterparty account'),get('merchant')||get('counterparty name'));
   });
 }
 
@@ -74,12 +74,14 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
       if (!/^\d+(?:\.\d+)?$/.test(amount)) throw Error('The bank statement has an invalid entry amount.');
       const currency = xmlText(xmlObject(row.Amt)['@_Ccy']) || xmlText(account.Ccy);
       const details = xmlList(row.NtryDtls).flatMap(group => xmlList(xmlObject(group).TxDtls)).map(xmlObject);
-      const describe = (detail: Record<string,unknown>) => {
+      const partyName = (detail: Record<string,unknown>) => {
         const parties = xmlObject(detail.RltdPties);
         const party = xmlObject(direction === 'DBIT' ? parties.Cdtr : parties.Dbtr);
-        const name = xmlText(party.Nm) || xmlText(xmlObject(party.Pty).Nm);
+        return xmlText(party.Nm) || xmlText(xmlObject(party.Pty).Nm);
+      };
+      const describe = (detail: Record<string,unknown>) => {
         const notes = xmlList(xmlObject(detail.RmtInf).Ustrd).map(xmlText);
-        return [name, ...notes].filter(Boolean).join(' · ');
+        return [partyName(detail), ...notes].filter(Boolean).join(' · ');
       };
       const counterparty = (detail:Record<string,unknown>)=>{
         const parties=xmlObject(detail.RltdPties);
@@ -97,12 +99,12 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
       if (details.length>1 && values.every(Boolean) && values.reduce((sum,value)=>sum.plus(value),D(0)).equals(amount)) {
         return details.map((detail,index)=>{
           const ref = xmlText(xmlObject(detail.Refs).AcctSvcrRef) || (reference?reference+'#'+(index+1):'');
-          return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail));
+          return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail),partyName(detail));
         });
       }
       const description = details.length>1 ? 'Combined bank entry' : describe(details[0]??{}) || xmlText(row.AddtlNtryInf);
       return [bankRow(date, direction === 'DBIT' ? '-' + amount : amount, currency, description, number, reference,'',
-        details.length===1?counterparty(details[0]):'')];
+        details.length===1?counterparty(details[0]):'',details.length===1?partyName(details[0]):'')];
     });
   });
 }
@@ -141,7 +143,7 @@ export function swedbankCsv(columns:string[][]) {
     const data = bankRow(get('datums'), (direction==='D'?'-':'')+amount, get('valūta'),
       [...new Set([party,memo].filter(Boolean))].join(' · '), get('klienta konts'),
       get('arhīva kods') || get('references numurs') || get('refernces numurs'), kind,
-      get('saņēmēja/maksātāja konts')||get('saņēmēja/maksātāja iban')||get('darījuma partnera konts'));
+      get('saņēmēja/maksātāja konts')||get('saņēmēja/maksātāja iban')||get('darījuma partnera konts'),party);
     if (!data.Account) throw Error('Swedbank CSV row '+(index+2)+' has no account identifier.');
     const key = data.Account+'|'+data.Currency;
     const total = totals.get(key)??{debit:'0',credit:'0'};
