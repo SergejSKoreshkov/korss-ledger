@@ -15,6 +15,7 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
  const [direction,setDirection]=useState<Direction>('all');
  const rows=data.pendingCategories.filter(row=>direction==='all'||row.direction===direction);
  const count=data.pendingCategories.reduce((total,row)=>total+row.count,0);
+ const coverage=data.categoryReviewCoverage;
  const reviewed=data.aiReviewedCategories.map(({eventIds,category,...row})=>({
   ...row,eventId:eventIds[0],count:eventIds.length,suggestion:category
  }));
@@ -33,6 +34,9 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,progress}:{
     {data.categoryAiEnabled&&(data.categoryCandidates.length>0||progress)&&<button type="button" disabled={busy||!!progress} onClick={analyze}>Analyze with AI</button>}
    </div>
    {progress&&<p role="status">Analyzing merchant and payer names across all years · {progress.done} of {progress.total}</p>}
+   {!progress&&data.categoryAiEnabled&&count>0&&<p>
+    {coverage.eligible.toLocaleString('en-IE')} ready for AI · {coverage.noSuggestion.toLocaleString('en-IE')} analyzed without a suggestion · {coverage.missingLabel.toLocaleString('en-IE')} without an eligible merchant or payer name
+   </p>}
    {count===0?<p className="category-review-empty"><CheckCircle2 size={18} aria-hidden="true"/>No manual category confirmations for {data.year}.</p>:<>
     <div className="category-review-tabs" role="group" aria-label="Transaction direction">
      {(['all','spending','income'] as const).map(value=><button type="button" aria-pressed={direction===value} key={value}

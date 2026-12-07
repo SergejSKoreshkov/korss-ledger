@@ -2,7 +2,7 @@ import {discover} from './catalog';
 import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
-import {categorySuggestionKey,reusableMerchant,safeMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
+import {categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {D, taxDate} from './money';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
@@ -668,6 +668,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const candidatesSeen=new Set<string>();
   const categoryHints:Record<string,string>={};
   const pendingYears=new Map<number,number>();
+  const categoryReviewCoverage={eligible:0,noSuggestion:0,missingLabel:0};
   const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;learnable:boolean;transferable:boolean}>();
   const aiReviewed=new Map<string,{direction:CategoryDirection;description:string;category:string;eventIds:string[];learnable:boolean;transferable:boolean}>();
   const sourceRows=transferSourceRows(workspace);
@@ -675,8 +676,9 @@ export function state(workspace: VaultWorkspace, year: number) {
     const direction=budgetDirection(event);
     if(!direction)continue;
     const source=sourceRows.get(event.sourceIds[0]);
-    const merchant=safeMerchantHint(source?.data.CategoryMerchant||source?.data.Counterparty||
-      (source?.format==='cdc-card'?source.data['Transaction Description']:undefined));
+    const party=source?.data.CategoryMerchant||source?.data.Counterparty;
+    const merchant=safeMerchantHint(party||(source?.format==='cdc-card'?source.data['Transaction Description']:undefined))||
+      (source?.format==='bank-swedbank'?swedbankCardMerchantHint(party,source.data.Description):null);
     const key=merchant?categorySuggestionKey(direction,merchant):null;
     const saved=key?workspace.categorySuggestions?.[key]:undefined;
     if(merchant)categoryHints[event.id]=merchant;
@@ -699,6 +701,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       continue;
     }
     if(categoryYear!==year)continue;
+    categoryReviewCoverage[merchant?(saved?'noSuggestion':'eligible'):'missingLabel']++;
     const prior=pending.get(group);
     if(prior)prior.count++;
     else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,
@@ -713,7 +716,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
-    categoryCandidates,categoryHints,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
+    categoryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),

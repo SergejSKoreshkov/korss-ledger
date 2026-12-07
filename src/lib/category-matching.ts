@@ -23,6 +23,22 @@ export function safeMerchantHint(party:string|undefined) {
  return tokens.length<=7?hint:null;
 }
 
+export function swedbankCardMerchantHint(party:string|undefined,description:string|undefined) {
+ const cardPayment=description?.match(/(?:^| · )PIRKUMS\s+\d{4,}\*+\d{2,}\s+[^\r\n]*/iu)?.[0];
+ if(!cardPayment)return null;
+ const label=(party||cardPayment.match(/\(\d{4,}\)\s+(.+)$/u)?.[1])?.trim();
+ if(!label||/[<>@\r\n]/u.test(label))return null;
+ // A masked Revolut destination is evidence for transfer review, not a merchant name.
+ if(/^revolut\*+\d/iu.test(label))return null;
+ const site=label.match(/^(?:https?:\/\/|www\.)(?:www\.)?([a-z][a-z-]+)\.[a-z]{2,}(?:\s+\p{L}+)?$/iu);
+ if(site)return safeMerchantHint(site[1]);
+ const cleaned=label
+  .replace(/\s+O\*\d+(?:-\d+)+(?=\s|$)/iu,'')
+  .replace(/\s+(?:[A-Z]{2}-)?\d{4,}\s+\p{L}+(?:\s+\p{L}+)*$/iu,'')
+  .replace(/\s+\d{1,3}$/u,'');
+ return safeMerchantHint(cleaned);
+}
+
 export const merchantLabel=/^\p{L}[\p{L} ]{1,79}$/u;
 export const aiCategoryLabel=/^[\p{L}][\p{L} &/'-]{0,59}$/u;
 

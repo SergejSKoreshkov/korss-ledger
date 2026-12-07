@@ -89,6 +89,23 @@ test('only accepts requested AI matches and safe aliases; unfamiliar labels stay
   assert(resolved.pendingCategories.some(group=>group.description.includes('Personal memo')));
 });
 
+test('AI recovers merchant names from Swedbank card labels without using transaction references or personal notes',()=>{
+  const {workspace,add}=fixture();
+  const header='Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;\n';
+  const parties=['NYA*Example Services 2164 Adazi','Example Sushi 2','Example Doner LV-1058 Riga',
+    'https://www.examplecar.lv RIGA','Example Market O*27-15404-92185 2449 Luxembourg','Revolut**0052* D02 R296 Dublin'];
+  const rows=parties.map((party,index)=>
+    `LV00HABA0000000000000;20;26.11.2026;${party};PIRKUMS 123456******4321 26.11.2026 1.00 EUR (123456) ${party};1,00;EUR;D;card${index};CARD;`);
+  rows.push('LV00HABA0000000000000;20;27.11.2026;Sample Payer;Private dinner note;2,00;EUR;K;transfer1;TRANSFER;');
+  add('swedbank.csv',header+rows.join('\n')+'\n');
+  const data=state(workspace,2026);
+  assert.deepEqual(new Set(data.categoryCandidates.map(row=>row.merchant)),
+    new Set(['nya example services','example sushi','example doner','examplecar','example market','sample payer']));
+  assert.deepEqual(data.categoryReviewCoverage,{eligible:6,noSuggestion:0,missingLabel:1});
+  assert.equal(data.pendingCategories.find(row=>row.description.startsWith('Revolut'))?.count,1);
+  assert.equal(data.income.rows[0].pendingCategory,true);
+});
+
 test('AI scans all years in one action and stages the results until Apply all',async context=>{
   const {workspace,api,add,vault}=fixture();
   workspace.categoryAiEnabled=true;
