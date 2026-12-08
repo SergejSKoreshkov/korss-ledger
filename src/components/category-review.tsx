@@ -24,6 +24,7 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progre
  const selectionKey=(row:typeof reviewed[number])=>JSON.stringify([row.suggestion,row.confidence,row.eventIds]);
  const isSelected=(row:typeof reviewed[number])=>selectionOverrides[selectionKey(row)]??row.confidence==='high';
  const selected=reviewed.filter(isSelected);
+ const allSelected=selected.length===reviewed.length;
  const reviewedCount=reviewed.reduce((total,row)=>total+row.count,0);
  const selectedCount=selected.reduce((total,row)=>total+row.count,0);
  const toggleRow=(eventId:string)=>{
@@ -34,7 +35,12 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progre
   {reviewedCount>0&&<section className="panel category-review" aria-labelledby="ai-reviewed-title">
    <div className="panel-title">
     <div><h2 id="ai-reviewed-title">AI reviewed</h2><p>{reviewedCount.toLocaleString('en-IE')} {reviewedCount===1?'transaction':'transactions'} across all years · {selectedCount.toLocaleString('en-IE')} selected. Only high-confidence choices become reusable rules.</p></div>
-    <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>applyAll(reviewed.filter(row=>!isSelected(row)).flatMap(row=>row.eventIds))}>Apply selected</button>
+    <div className="category-review-actions">
+     <button type="button" disabled={busy} onClick={()=>setSelectionOverrides(Object.fromEntries(
+      reviewed.map(row=>[selectionKey(row),!allSelected])
+     ))}>{allSelected?'Deselect all':'Select all'}</button>
+     <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>applyAll(reviewed.filter(row=>!isSelected(row)).flatMap(row=>row.eventIds))}>Apply selected</button>
+    </div>
    </div>
    <ReviewList rows={reviewed} data={data} busy={busy} confirm={confirm} autoExpand={false}
     selection={{isSelected:eventId=>selected.some(row=>row.eventId===eventId),toggle:toggleRow,reject}}/>
