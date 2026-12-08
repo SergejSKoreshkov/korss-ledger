@@ -1,21 +1,23 @@
 import {requestLedgerAi} from './category-ai-client';
-import {taxAiResult,type TaxAiTreatment} from './tax-review-ai';
+import {taxAiResult,type TaxAiSuggestion} from './tax-review-ai';
 import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 
 export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress:(done:number,total:number)=>void){
  const {pending,key}=await vault.read(workspace=>({pending:state(workspace,year).taxAiPending,key:workspace.categoryOpenAiKey}));
- const staged=new Map<string,TaxAiTreatment|null>();
+ const staged=new Map<string,TaxAiSuggestion>();
  onProgress(0,pending.length);
  try {
   for(let offset=0;offset<pending.length;offset+=16){
    const batch=pending.slice(offset,offset+16);
    const entries=batch.map(({evidence},id)=>({evidence,id}));
    const result=taxAiResult.parse(await requestLedgerAi(vault,'reviews/ai',{entries},key));
-   const matches=new Map(result.map(item=>[item.id,item.treatment]));
+   const matches=new Map(result.map(item=>[item.id,item]));
    for(const [index,candidate] of batch.entries()){
     const decision=matches.get(index);
-    staged.set(candidate.id,decision===candidate.treatment?decision:null);
+    const focus=decision?.focus;
+    staged.set(candidate.id,candidate.treatment&&decision?.treatment===candidate.treatment?candidate.treatment:
+      focus&&candidate.steps.includes(focus)?{focus}:null);
    }
    onProgress(staged.size,pending.length);
   }

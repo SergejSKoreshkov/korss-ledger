@@ -2,6 +2,7 @@
 
 import {useState,type ReactNode} from 'react';
 import {accountName} from '@/lib/catalog';
+import {taxReviewSteps} from '@/lib/tax-review-ai';
 import type {state} from '@/lib/vault-workspace';
 
 type Data=ReturnType<typeof state>;
@@ -16,17 +17,17 @@ type Props = {
 };
 
 export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
-  const {year,taxAiReviewed,taxAiPending,taxAiVersion}=data;
-  const staged=new Set(taxAiReviewed.map(item=>item.group.key));
+  const {year,taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion}=data;
+  const staged=new Set([...taxAiReviewed,...taxAiEvidence].map(item=>item.group.key));
   const groups=data.groups.filter(group=>!staged.has(group.key));
   const count = groups.reduce((sum,group)=>sum+group.items.length,0);
   const stagedCount=taxAiReviewed.reduce((sum,item)=>sum+item.group.items.length,0);
   const decision=(path:string,id?:string)=>save(path+'?year='+year,{version:taxAiVersion,...(id?{id}:{})});
   return <>
-  {!!stagedCount&&<section className="panel" aria-labelledby="ai-tax-reviewed">
+  {!!staged.size&&<section className="panel" aria-labelledby="ai-tax-reviewed">
     <div className="panel-title"><div><h2 id="ai-tax-reviewed">AI-reviewed tax records</h2>
-      <p>{stagedCount} {stagedCount===1?'record':'records'} in {year} awaiting approval</p></div>
-      <button className="primary" type="button" disabled={busy} onClick={()=>void decision('review/ai-approve')}>Approve all tax reviews</button>
+      <p>{stagedCount} {stagedCount===1?'record':'records'} awaiting approval · {taxAiEvidence.length} {taxAiEvidence.length===1?'group needs':'groups need'} evidence or a decision</p></div>
+      {!!stagedCount&&<button className="primary" type="button" disabled={busy} onClick={()=>void decision('review/ai-approve')}>Approve all tax decisions</button>}
     </div>
     {taxAiReviewed.map(({group,id,note,treatment})=><ReviewGroup key={id} group={group} year={year} busy={busy} openEvent={openEvent} save={save}
       draftLabel={treatment==='income'?'Taxable income at receipt':'Purchase rebate'}
@@ -35,25 +36,32 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-approve',id)}>Approve group</button>
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-dismiss',id)}>Review manually</button>
         </div></div>}/>)}
+    {taxAiEvidence.map(({group,id,note,focus})=><ReviewGroup key={id} group={group} year={year} busy={busy} openEvent={openEvent} save={save}
+      evidence={<div>
+        <p><strong>Evidence needs review</strong> · {note}</p>
+        <p>{taxReviewSteps[focus]}</p>
+        <button type="button" disabled={busy} onClick={()=>void decision('review/ai-dismiss',id)}>Move to manual review</button>
+      </div>}/>)}
   </section>}
   <section className="panel" aria-labelledby="tax-review-queue">
     <div className="panel-title"><div><h2 id="tax-review-queue">Review for {year}</h2><span>{groups.length} groups · {count} records</span></div>
       {!!taxAiPending.length&&<button type="button" disabled={busy} onClick={start}>Analyze tax reviews with AI</button>}
     </div>
     {progress&&<p role="status">Analyzing tax review groups · {progress.done} of {progress.total}</p>}
-    {!!taxAiPending.length&&<p>AI receives evidence types from provider records, such as a promotional reward or purchase rebate. Review the proposed treatment before approving it.</p>}
+    {!!taxAiPending.length&&<p>AI receives evidence types from provider records. It suggests tax decisions where the records support them and identifies what to verify in the other groups.</p>}
     {!!count&&!taxAiPending.length&&<p>Records requiring evidence or a manual tax decision remain here.</p>}
-    {!count && <p>No transaction reviews for this year.</p>}
+    {!count && <p>{staged.size?'All remaining reviews for this year are in AI-reviewed tax records.':'No transaction reviews for this year.'}</p>}
     {!!count && <p>Apply a shared tax decision to matching records when the same evidence covers all of them. Other records can be opened individually.</p>}
     {groups.map(group=><ReviewGroup key={group.key} group={group} year={year} busy={busy} openEvent={openEvent} save={save}/>)}
   </section></>;
 }
 
-function ReviewGroup({group,year,busy,openEvent,save,draft,draftLabel}: Pick<Props,'busy'|'openEvent'|'save'> & {group:Group;year:number;draft?:ReactNode;draftLabel?:string}) {
+function ReviewGroup({group,year,busy,openEvent,save,draft,draftLabel,evidence}: Pick<Props,'busy'|'openEvent'|'save'> & {group:Group;year:number;draft?:ReactNode;draftLabel?:string;evidence?:ReactNode}) {
   const [limit,setLimit] = useState(10);
   return <details className="review-group">
     <summary><strong>{draftLabel??group.reason}</strong> · {group.items.length} {group.items.length===1?'record':'records'} <small>{accountName(group.account)} · {group.source.replace(/[_.]/g,' ')}</small></summary>
     {draft}
+    {evidence}
     {!draft && group.bulk && group.items.length>1 && <form className="form-grid" onSubmit={async event=>{
       event.preventDefault();
       const form = event.currentTarget;

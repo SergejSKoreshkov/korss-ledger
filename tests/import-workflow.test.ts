@@ -106,25 +106,60 @@ test('tax AI stages only evidence-backed decisions and approves the displayed sn
     const body=String(options?.body);
     assert(!/Private|memo|2026|ETH/.test(body));
     const input=taxAiRequest.parse(JSON.parse(body));
-    assert.deepEqual(input.entries.map(entry=>entry.evidence),['promotion_reward','purchase_rebate']);
+    assert.deepEqual(input.entries.map(entry=>entry.evidence),['promotion_reward','purchase_rebate','ambiguous_cashback','acquisition_cost']);
     return Response.json(sanitizeTaxAiResult(input,[
-      {id:0,treatment:'income'},{id:1,treatment:'rebate'},{id:12,treatment:'income'}
+      {id:0,treatment:'income'},{id:1,treatment:'rebate'},{id:2,treatment:'income',focus:'purchase_link'},
+      {id:3,treatment:null,focus:'acquisition_record'},{id:12,treatment:'income'}
     ]));
   });
   await analyzeTaxReviews(vault,2026,()=>{});
   const staged=state(workspace,2026);
   assert.equal(staged.taxAiReviewed.length,2);
+  assert.deepEqual(staged.taxAiEvidence.map(item=>item.focus),['purchase_link','acquisition_record']);
   assert.equal(staged.tax.otherIncome,'0.00');
   assert.equal(workspace.reviews.length,0);
   assert.equal(state(workspace,2025).taxAiReviewed.length,0);
   await assert.rejects(api('review/ai-approve?year=2026',{version:'a'.repeat(64)}),/changed/);
+  await assert.rejects(api('review/ai-approve?year=2026',{version:staged.taxAiVersion,id:staged.taxAiEvidence[0].id}),/changed/);
   assert.equal(workspace.reviews.length,0);
   await api('review/ai-approve?year=2026',{version:staged.taxAiVersion});
   const result=state(workspace,2026);
   assert.equal(result.tax.otherIncome,'41.00');
   assert.equal(result.taxAiReviewed.length,0);
+  assert.equal(result.taxAiEvidence.length,2);
   assert.deepEqual(new Set(result.groups.map(group=>group.source)),new Set(['referral_card_cashback','crypto_deposit']));
   assert.equal(workspace.history.filter(item=>item.action==='review.group').length,2);
+});
+
+test('tax AI routes dividend withholding, Rips receipts, and settlement evidence for manual decisions',async context=>{
+  const {workspace,api,add,vault}=fixture();
+  add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+
+    '2026-01-03,TEST,DIVIDEND,,,10,EUR,1\n2026-01-04,TEST,SELL - MARKET,1,100,100,EUR,1\n');
+  add('broker-pnl.csv','Income from Sells\nOther income & fees\nDate,Symbol,Security name,Country,Currency,Gross amount,Withholding tax\n'+
+    '2026-01-03,TEST,Synthetic stock,US,EUR,12,2\n');
+  const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+  add('card_sample.csv',header+'2026-01-03 12:00:00,Crypto.com synthetic pack,EUR,-10,,,EUR,-10,-11,,\n');
+  add('cash_sample.csv',header+'2026-01-04 12:00:00,Synthetic buyback,EUR,7,,,EUR,7,8,trading_rips_cash_account_buyback,\n');
+  context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
+    const body=String(options?.body);
+    assert(!/TEST|Synthetic|2026|EUR/.test(body));
+    const input=taxAiRequest.parse(JSON.parse(body));
+    assert.deepEqual(new Set(input.entries.map(item=>item.evidence)),new Set([
+      'dividend_withholding_reported','settlement_date','collectible_nearby_records'
+    ]));
+    return Response.json(sanitizeTaxAiResult(input,input.entries.map(({id,evidence})=>({id,treatment:'income',
+      focus:evidence==='settlement_date'?'settlement_record':evidence==='dividend_withholding_reported'?'exemption_evidence':'collectible_link'}))));
+  });
+  await analyzeTaxReviews(vault,2026,()=>{});
+  const staged=state(workspace,2026);
+  assert.equal(staged.taxAiEvidence.length,4);
+  assert.equal(staged.taxAiReviewed.length,0);
+  assert.equal(workspace.reviews.length,0);
+  assert.match(staged.taxAiEvidence.find(item=>item.focus==='exemption_evidence')!.note,/1 of 1 records/);
+  assert.match(staged.taxAiEvidence.find(item=>item.focus==='collectible_link')!.note,/1 possible/);
+  await api('review/ai-dismiss?year=2026',{id:staged.taxAiEvidence[0].id,version:staged.taxAiVersion});
+  assert.equal(state(workspace,2026).taxAiEvidence.length,3);
+  assert.equal(state(workspace,2026).groups.length,4);
 });
 
 test('tax AI rejects decisions outside the evidence and can send a draft back to manual review',async context=>{

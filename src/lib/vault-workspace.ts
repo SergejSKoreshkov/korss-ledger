@@ -9,7 +9,7 @@ import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
 import {applyTransferDecisions,linkTransfer,reconcileTransfers,transferIssues,type TransferDecisions} from './transfers';
 import {reviewGroups} from './review-groups';
-import {taxAiCase,type TaxAiTreatment} from './tax-review-ai';
+import {taxAiCase,type TaxAiSuggestion} from './tax-review-ai';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
@@ -57,7 +57,7 @@ export type VaultWorkspace = {
   statementProfiles?:StatementProfile[];
   categorySuggestions?:Record<string,CategorySuggestion>;
   transferDecisions?:TransferDecisions;
-  taxAiSuggestions?:Record<string,TaxAiTreatment|null>;
+  taxAiSuggestions?:Record<string,TaxAiSuggestion>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
   cashBalances?: CashBalance[];
@@ -661,12 +661,16 @@ export function state(workspace: VaultWorkspace, year: number) {
   });
   const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
   const groups = reviewGroups(events, year);
-  const taxAiCases=groups.flatMap(group=>{
-    const candidate=taxAiCase(group);
-    if(!candidate)return [];
-    return [{...candidate,group,decision:workspace.taxAiSuggestions?.[candidate.id]}];
+  const eventsById=new Map(events.map(event=>[event.id,event]));
+  const taxAiCases=groups.map(group=>{
+    const candidate=taxAiCase(group,events,eventsById);
+    return {...candidate,group,decision:workspace.taxAiSuggestions?.[candidate.id]};
   });
-  const taxAiReviewed=taxAiCases.filter(item=>item.decision===item.treatment);
+  const taxAiReviewed=taxAiCases.flatMap(item=>item.treatment&&item.decision===item.treatment?[{...item,treatment:item.treatment}]:[]);
+  const taxAiEvidence=taxAiCases.flatMap(item=>{
+    const decision=item.decision;
+    return decision&&typeof decision==='object'&&item.steps.includes(decision.focus)?[{...item,focus:decision.focus}]:[];
+  });
   const taxAiPending=taxAiCases.filter(item=>item.decision===undefined);
   const incomeIds=new Set(events.filter(isBudgetIncome).map(event=>event.id));
   const names=(direction:'spending'|'income')=>[
@@ -740,7 +744,9 @@ export function state(workspace: VaultWorkspace, year: number) {
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],
-    taxAiReviewed,taxAiPending,taxAiVersion:hash(JSON.stringify(taxAiReviewed.map(item=>item.id))),
+    taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([
+      taxAiReviewed.map(item=>item.id),taxAiEvidence.map(item=>[item.id,item.focus])
+    ])),
     valuationCurrencies:[...new Set([
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)

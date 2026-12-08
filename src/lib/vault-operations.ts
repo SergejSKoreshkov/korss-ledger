@@ -199,7 +199,10 @@ export function workspaceActions(vault: ClientVault) {
         const {id,version}=z.strictObject({id:reviewDigest.optional(),version:reviewDigest}).parse(input);
         const data=state(workspace,year);
         const selected=id?data.taxAiReviewed.filter(item=>item.id===id):data.taxAiReviewed;
-        if(version!==data.taxAiVersion||!selected.length)throw Error('AI-reviewed tax records changed. Check the refreshed list and try again.');
+        const dismissible=id&&[...data.taxAiReviewed,...data.taxAiEvidence].some(item=>item.id===id);
+        if(version!==data.taxAiVersion||!(path==='review/ai-dismiss'?dismissible:selected.length)){
+          throw Error('AI-reviewed tax records changed. Check the refreshed list and try again.');
+        }
         if(path==='review/ai-dismiss'){
           if(!id)throw Error('Choose a group to review manually.');
           workspace.taxAiSuggestions![id]=null;

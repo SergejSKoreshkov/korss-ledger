@@ -83,7 +83,7 @@ async function main() {
         used.push(authorization??'');
         if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
         if(body.text.format.name==='tax_review'){
-          assert.equal(body.input,taxInput);
+          assert.deepEqual(JSON.parse(body.input).entries,JSON.parse(taxInput).entries);
           return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({reviews:[
             {id:0,treatment:'rebate'},{id:1,treatment:'rebate'},{id:15,treatment:'income'}
           ]})}]}]});
