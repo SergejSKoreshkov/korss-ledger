@@ -3,10 +3,14 @@
 import {useState,type ReactNode} from 'react';
 import {accountName} from '@/lib/catalog';
 import {taxReviewSteps} from '@/lib/tax-review-ai';
+import {allowedGroupTreatments,reviewGroupVersion,type GroupTreatment} from '@/lib/review-groups';
 import type {state} from '@/lib/vault-workspace';
 
 type Data=ReturnType<typeof state>;
 type Group = Data['groups'][number];
+const treatmentLabels:Record<GroupTreatment,string>={
+ income:'Taxable income at receipt',exempt:'Exempt with supporting evidence',rebate:'Purchase rebate',reviewed:'Reviewed classification'
+};
 type Props = {
   data: Data;
   busy: boolean;
@@ -76,25 +80,25 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
 
 function ReviewGroup({group,year,busy,openEvent,save,draft,draftLabel,evidence}: Pick<Props,'busy'|'openEvent'|'save'> & {group:Group;year:number;draft?:ReactNode;draftLabel?:string;evidence?:ReactNode}) {
   const [limit,setLimit] = useState(10);
+  const treatments=allowedGroupTreatments(group);
   return <details className="review-group">
     <summary><strong>{draftLabel??group.reason}</strong> · {group.items.length} {group.items.length===1?'record':'records'} <small>{accountName(group.account)} · {group.source.replace(/[_.]/g,' ')}</small></summary>
     {draft}
     {evidence}
-    {!draft && group.bulk && group.items.length>1 && <form className="form-grid" onSubmit={async event=>{
+    {!draft && treatments.length>0 && group.items.length>1 && <form className="form-grid" onSubmit={async event=>{
       event.preventDefault();
       const form = event.currentTarget;
       const fields = Object.fromEntries(new FormData(form));
-      await save('review/group?year='+year,{...fields,key:group.key,count:group.items.length});
+      await save('review/group?year='+year,{...fields,key:group.key,count:group.items.length,version:reviewGroupVersion(group)});
     }}>
       <label>Treatment for this group<select name="treatment" defaultValue="" required>
         <option value="" disabled>Choose treatment</option>
-        <option value="income">Taxable income at receipt</option>
-        <option value="exempt">Exempt with supporting evidence</option>
-        {group.kind==='CASHBACK'&&<option value="rebate">Purchase rebate</option>}
+        {treatments.map(treatment=><option key={treatment} value={treatment}>{treatmentLabels[treatment]}</option>)}
       </select></label>
       <label>Evidence for all {group.items.length} records<input name="note" minLength={5} maxLength={2000} required/></label>
-      <div><button className="primary" disabled={busy}>Apply to {group.items.length} records</button></div>
+      <div><button className="primary" disabled={busy}>Apply to all {group.items.length} records</button></div>
     </form>}
+    {!draft&&treatments.length===0&&group.items.length>1&&<p>Open each record to verify its own date, cost, or supporting evidence.</p>}
     <div className="compact-list">
       {group.items.slice(0,limit).map(item=><button type="button" key={item.eventId} onClick={()=>openEvent(item.eventId)}>
         <span><strong>{item.symbol} · {item.description}</strong><small>{item.date.slice(0,10)}</small></span>

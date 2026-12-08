@@ -13,6 +13,7 @@ import {analyzeTaxReviews} from '../src/lib/tax-review-ai-client';
 import {sanitizeTaxAiResult,taxAiRequest} from '../src/lib/tax-review-ai';
 import {analyzeTransferGroups} from '../src/lib/transfer-review-ai-client';
 import {bankAccountKey} from '../src/lib/normalize';
+import {allowedGroupTreatments,reviewGroupVersion} from '../src/lib/review-groups';
 import {importOutcome,previewRule,reconcileAccountValues,savePreviewedRule,taxEvidence} from '../src/lib/workspace-insights';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
@@ -969,4 +970,29 @@ test('reconciliation compares provider and replay values on the same recorded da
  assert.equal(comparison.difference,'5.00');
  assert.equal(comparison.cash,'120.00');
  assert.equal(comparison.investments,'30.00');
+});
+
+test('one manual tax decision applies to all Rips buybacks and retains record-specific evidence',async()=>{
+ const {workspace,api,add}=fixture();
+ const header='Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n';
+ add('cash_rips.csv',header+Array.from({length:11},(_,index)=>
+   `2026-03-01 10:${String(index).padStart(2,'0')}:00,Synthetic buyback,EUR,5,,,EUR,5,5,trading_rips_cash_account_buyback,\n`).join(''));
+ add('crypto_sample.csv',header+'2026-03-01 12:00:00,Synthetic acquisition,ETH,0.01,,,EUR,30,31,crypto_deposit,\n');
+ const before=state(workspace,2026);
+ const group=before.groups.find(item=>item.reason.startsWith('Collectible-card sale'))!;
+ assert.equal(group.items.length,11);
+ assert.deepEqual(allowedGroupTreatments(group),['income','exempt']);
+ assert.deepEqual(allowedGroupTreatments(before.groups.find(item=>item.source==='crypto_deposit')!),[]);
+ const first=group.items[0].eventId;
+ workspace.reviews.push({eventId:first,basisEur:'3',note:'Previously verified acquisition cost',updatedAt:'2026-03-01T12:00:00Z'});
+ const decision={key:group.key,count:11,version:reviewGroupVersion(group),treatment:'income',note:'Verified shared provider evidence'};
+ await assert.rejects(api('review/group?year=2026',{...decision,version:'a'.repeat(64)}),/changed/);
+ await assert.rejects(api('review/group?year=2026',{...decision,treatment:'rebate'}),/does not apply/);
+ assert.equal(workspace.reviews.length,1);
+ await api('review/group?year=2026',decision);
+ assert.equal(workspace.reviews.length,11);
+ assert(workspace.reviews.every(item=>item.treatment==='income'&&item.note===decision.note));
+ assert.equal(workspace.reviews.find(item=>item.eventId===first)?.basisEur,'3');
+ assert.equal(state(workspace,2026).groups[0].source,'crypto_deposit');
+ assert.equal(workspace.history.filter(item=>item.action==='review.group').length,1);
 });

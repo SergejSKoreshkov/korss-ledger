@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {categoryMatchText} from './engine';
 import {taxDate,D} from './money';
 import {hash} from './parser';
+import {allowedGroupTreatments,groupTreatments,reviewGroupVersion} from './review-groups';
 import {previewImport,state,record,type VaultWorkspace} from './vault-workspace';
 import {portfolioHistory,workspaceActions} from './vault-operations';
 import type {ClientVault} from './vault-client';
@@ -12,7 +13,7 @@ const offset=z.number().int().min(0).default(0);
 const pageArgs={offset};
 const note=z.string().trim().min(5).max(500);
 const money=z.string().regex(/^\d{1,15}(\.\d{1,12})?$/);
-const groupDecision=z.strictObject({year,groupId:z.string().length(64),treatment:z.enum(['income','exempt','rebate']),note});
+const groupDecision=z.strictObject({year,groupId:z.string().length(64),treatment:z.enum(groupTreatments),note});
 const itemDecision=z.strictObject({year,eventId:identifier,treatment:z.enum(['income','exempt','rebate','reviewed','zero-basis']).optional(),basisEur:money.optional(),receivedAt:z.iso.date().optional(),note});
 const merchantDecision=z.strictObject({year,eventId:identifier,category:z.string().trim().min(1).max(60)});
 const importDecision=z.strictObject({filename:z.string().regex(/^[^/\\]{1,120}\.(csv|xml)$/i),contents:z.string().min(1).max(15000),scope:z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).default('main')});
@@ -280,14 +281,14 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    const parsed=toolDecision(args,groupDecision);
    const v=parsed.values as z.infer<typeof groupDecision>;
    const group=requireGroup(data,v.groupId);
-   if(!group.bulk||v.treatment==='rebate'&&group.kind!=='CASHBACK')throw Error('This treatment cannot be applied to this group');
+   if(!allowedGroupTreatments(group).includes(v.treatment))throw Error('This treatment cannot be applied to this group');
    const ids=new Set(group.items.map(i=>i.eventId));
    const records=data.events.filter(e=>ids.has(e.id));
    const confirmation=previewHash(v,records.map(e=>[e.id,e.valueEur,e.treatment,e.warnings]));
    const result={token:confirmation,count:records.length,knownValueEur:records.reduce((n,e)=>n.plus(value(e)),D(0)).toFixed(2),missingValuations:records.filter(e=>e.valueEur===null).length};
    if(name==='preview_review_group')return result;
    requireApproval(parsed.token,confirmation,approve,'Save draft treatment “'+v.treatment+'” for '+result.count+' '+y+' records? Known EUR receipts: '+result.knownValueEur+'. Evidence: '+v.note);
-   await api('review/group?year='+y,{key:group.key,count:result.count,treatment:v.treatment,note:v.note});
+   await api('review/group?year='+y,{key:group.key,count:result.count,version:reviewGroupVersion(group),treatment:v.treatment,note:v.note});
    return {saved:result.count};
  }
  case 'preview_review_item':

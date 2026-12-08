@@ -8,7 +8,7 @@ import {evolution, investmentAccounts, portfolioAction, priceGrowth} from './evo
 import {D,taxDate} from './money';
 import {instrumentId, shiftDay} from './price-history';
 import {exportDk} from './vid';
-import {reviewGroups} from './review-groups';
+import {allowedGroupTreatments,groupTreatments,reviewGroupVersion,reviewGroups,type GroupTreatment} from './review-groups';
 import type {Event} from './types';
 import type {ClientVault} from './vault-client';
 import {commitImport, defaultAccount, defaultAsset, deleteImport, record, replaceRecord, state, type VaultWorkspace} from './vault-workspace';
@@ -18,7 +18,7 @@ const accountName = z.string().trim().min(1).max(100);
 const reviewDigest=z.string().regex(/^[a-f0-9]{64}$/);
 
 function saveGroupReviews(workspace:VaultWorkspace,year:number,decisions:{
- group:ReturnType<typeof reviewGroups>[number];treatment:'income'|'exempt'|'rebate';note:string;
+ group:ReturnType<typeof reviewGroups>[number];treatment:GroupTreatment;note:string;
 }[],fromAi=false){
  const updatedAt=new Date().toISOString();
  const reviews=new Map(workspace.reviews.map(item=>[item.eventId,item]));
@@ -190,10 +190,13 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         workspace.accountValuations=(workspace.accountValuations??[]).filter(item=>item.account!==account);
         record(workspace,'account.valuation.remove',{account});
       } else if (path === 'review/group') {
-        const data = z.object({key:z.string().max(1000), count:z.number().int().positive(), treatment:z.enum(['income','exempt','rebate']), note:z.string().trim().min(5).max(2000)}).parse(input);
-        const group = reviewGroups(state(workspace, year).events, year).find(item=>item.key===data.key);
-        if (!group?.bulk || group.items.length!==data.count) throw Error('This review group changed. Reload it and check the matching records.');
-        if (group.kind!=='CASHBACK' && data.treatment==='rebate') throw Error('This treatment does not apply to the selected records.');
+        const data = z.object({key:z.string().max(1000),count:z.number().int().positive(),version:reviewDigest.optional(),
+          treatment:z.enum(groupTreatments),note:z.string().trim().min(5).max(2000)}).parse(input);
+        const group=state(workspace,year).groups.find(item=>item.key===data.key);
+        if(!group||group.items.length!==data.count||data.version&&data.version!==reviewGroupVersion(group)){
+          throw Error('This review group changed. Reload it and check the matching records.');
+        }
+        if(!allowedGroupTreatments(group).includes(data.treatment))throw Error('This treatment does not apply to the selected records.');
         saveGroupReviews(workspace,year,[{group,treatment:data.treatment,note:data.note}]);
       } else if (path === 'review/ai-approve'||path === 'review/ai-dismiss') {
         const {id,version}=z.strictObject({id:reviewDigest.optional(),version:reviewDigest}).parse(input);
