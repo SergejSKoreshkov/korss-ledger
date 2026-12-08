@@ -83,7 +83,7 @@ function saveTransferTarget(workspace:VaultWorkspace,events:Event[],eventId:stri
   decisions.targets={...decisions.targets,[eventId]:{account}};
 }
 
-export function workspaceActions(vault: ClientVault) {
+export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
   return async function api(route: string, input?: unknown, method = 'POST') {
     const [path, query] = route.split('?');
     const params = new URLSearchParams(query);

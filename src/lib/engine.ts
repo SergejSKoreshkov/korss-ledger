@@ -1,7 +1,7 @@
 import { D, taxDate, assetKey, isFiat, roundMoney } from './money';
 import type { Event, FxValue, TaxLine, AccountPolicy } from './types';
 import Decimal from 'decimal.js';
-import {bankStatementCategory,categoryMatchText,merchantIdentity,type CategoryDirection} from './category-matching';
+import {bankStatementCategory,categoryMatchText,merchantIdentity,reusableMerchant,type CategoryDirection} from './category-matching';
 export {categoryMatchText} from './category-matching';
 type Lot = { quantity: Decimal; cost: Decimal|null; currency: string; acquired: string; warnings: string[] };
 export type TaxReport = ReturnType<typeof calculateYear>;
@@ -199,11 +199,13 @@ export function matchCategory(description:string,rules:CategoryRule[],direction:
  const normalized=categoryMatchText(description);
  let best:{category:string;match:string}|undefined;
  const merchant=categoryMatchText(description.split(' · ',1)[0]);
+ let identity:{original:string;normalized:string}|undefined;
  for(const rule of rules){
   if((rule.direction??'spending')!==direction)continue;
   const match=categoryMatchText(rule.contains);
   const target=rule.matchMode==='merchant'?merchant:normalized;
-  const matches=rule.matchMode==='identity'?merchantIdentity(description)===match:
+  if(rule.matchMode==='identity')identity??={original:merchantIdentity(description),normalized:reusableMerchant(description)};
+  const matches=rule.matchMode==='identity'?(identity?.original===match||identity?.normalized===match):
     rule.matchMode?(' '+target+' ').includes(' '+match+' '):target.includes(match);
   if(match&&matches&&(!best||match.length>best.match.length))best={category:rule.category,match};
  }

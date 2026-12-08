@@ -13,6 +13,7 @@ import {analyzeTaxReviews} from '../src/lib/tax-review-ai-client';
 import {sanitizeTaxAiResult,taxAiRequest} from '../src/lib/tax-review-ai';
 import {analyzeTransferGroups} from '../src/lib/transfer-review-ai-client';
 import {bankAccountKey} from '../src/lib/normalize';
+import {importOutcome,previewRule,reconcileAccountValues,savePreviewedRule,taxEvidence} from '../src/lib/workspace-insights';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -219,7 +220,11 @@ test('one AI transfer approval remembers the Krājrīks route and links a later 
  const [draft]=state(workspace,2026).transferAiReviewed;
  assert.equal(draft.target,target);
  assert.equal(Object.keys(workspace.transferRules??{}).length,0);
- await api('transfers/apply-ai?year=2026',{ids:[draft.id]});
+ const route='transfers/apply-ai?year=2026',input={ids:[draft.id]};
+ const impact=await previewRule(vault,route,input,2026);
+ assert.equal(impact.count,2);
+ assert.equal(Object.keys(workspace.transferRules??{}).length,0);
+ await savePreviewedRule(vault,route,input,2026,impact.signature);
  add('next.csv','Date,Account,Description,Amount,Currency,Kind,Reference\n'+
   `2026-02-02,${savings},Savings transfer,-100,EUR,transfer,NEXT1\n`);
  add('swedbank-next.csv',header+withdrawal('03.02.2026',70));
@@ -909,4 +914,59 @@ test('category confirmation can mark imported cash deposits and debits as transf
   assert.equal(state(workspace,2025).expenses.total,'5.00');
   assert.deepEqual(current.accountValues,initial.accountValues);
   assert.equal(current.pendingCategories.some(row=>row.eventId===debit.id||row.eventId===credit.id),false);
+});
+
+test('import receipt counts relevant assets and separates this import from existing reviews',()=>{
+ const {workspace,add}=fixture();
+ add('older.csv','Date,Description,Amount,Currency\n2026-01-03,Existing unexplained entry,-15,EUR\n');
+ const batch=add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+
+  '2026-01-03,,CASH TOP-UP,,,100,EUR,1\n2026-01-04,TEST,BUY,1,30,30,EUR,1\n');
+ const outcome=importOutcome(workspace,[batch.id],2026);
+ assert.equal(outcome.transactions,2);
+ assert.equal(outcome.instruments,1);
+ assert.equal(outcome.categoryCount,0);
+ assert.equal(outcome.accounts[0].value,'100.00');
+});
+
+test('rule previews count normalized card merchants across years without writing and reject stale approval',async()=>{
+ const {workspace,add,vault}=fixture();
+ const header='Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;\n';
+ const row=(date:string,label:string,id:string)=>`LV00HABA0000000000001;20;${date};${label};PIRKUMS 123456******4321 ${date} 1.00 EUR (123456) ${label};1,00;EUR;D;${id};CARD;\n`;
+ add('swedbank.csv',header+row('01.02.2025','Synthetic Sushi 2','first')+row('01.02.2026','Synthetic Sushi LV-1011 Riga','next'));
+ const id=state(workspace,2026).pendingCategories.find(item=>item.direction==='spending')!.eventId;
+ const route='category/confirm?year=2026',input={eventId:id,category:'Dining',learn:true};
+ const preview=await previewRule(vault,route,input,2026);
+ assert.equal(preview.count,2);
+ assert.deepEqual(preview.years,['2026','2025']);
+ assert.equal(workspace.rules.length,0);
+ add('later.csv',header+row('02.02.2026','Synthetic Sushi 3','third'));
+ await assert.rejects(savePreviewedRule(vault,route,input,2026,preview.signature),/changed/);
+ assert.equal(workspace.rules.length,0);
+ const fresh=await previewRule(vault,route,input,2026);
+ await savePreviewedRule(vault,route,input,2026,fresh.signature);
+ assert.equal(state(workspace,2026).expenses.rows.filter(item=>item.category==='Dining').length,2);
+});
+
+test('tax evidence surfaces the settlement gap with matching original rows',()=>{
+ const {workspace,add}=fixture();
+ add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+
+  '2026-01-03,TEST,SELL - MARKET,1,100,100,EUR,1\n');
+ const event=state(workspace,2026).events[0];
+ const evidence=taxEvidence(workspace,event.id,2026)!;
+ assert.equal(evidence.sources[0].filename,'broker.csv');
+ assert.deepEqual(evidence.sources[0].fields.find(([label])=>label==='Date'),['Date','2026-01-03']);
+ assert(evidence.needed.some(item=>item.includes('settlement record')));
+});
+
+test('reconciliation compares provider and replay values on the same recorded day',async()=>{
+ const {workspace,api,add}=fixture();
+ add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n'+
+  '2026-01-03,,CASH TOP-UP,,,100,EUR,1\n2026-01-04,TEST,BUY,1,30,30,EUR,1\n2026-02-01,,CASH TOP-UP,,,50,EUR,1\n');
+ await api('account/valuation',{account:'main:revolut',amountEur:'105',recordedOn:'2026-01-04',source:'Synthetic broker'});
+ const [comparison]=reconcileAccountValues(workspace,2026);
+ assert.equal(comparison.reconstructed,'150.00');
+ assert.equal(comparison.comparison,'100.00');
+ assert.equal(comparison.difference,'5.00');
+ assert.equal(comparison.cash,'120.00');
+ assert.equal(comparison.investments,'30.00');
 });

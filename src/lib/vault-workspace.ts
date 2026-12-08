@@ -120,7 +120,7 @@ function bankReference(row:SourceRow) {
   return JSON.stringify([row.scope,item.Account,item.Reference,item.Date,item.Amount,item.Currency]);
 }
 
-function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:string) {
+export function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:string) {
   const match=number?workspace.vidLinks?.[hash(number)]:undefined;
   const exists = match && (workspace.accounts.some(account=>account.account===match) || workspace.manual.some(event=>event.account===match));
   return exists ? match : bankAccountKey(scope,number);

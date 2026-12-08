@@ -36,7 +36,7 @@ export function merchantIdentity(description:string) {
  return categoryMatchText(party).slice(0,100).trimEnd();
 }
 export function reusableMerchant(description:string) {
- const identity=merchantIdentity(description);
+ const identity=swedbankCardMerchantHint(description.split(' · ',1)[0],description)??merchantIdentity(description);
  return identity.length>=2&&!/^(?:bank entry|combined bank entry|transfer|payment|refund|deposit|withdrawal|card payment|pirkums|maksajums|alga|salary|income|other)$/u.test(identity)
   &&/\p{L}/u.test(identity)?identity:'';
 }

@@ -98,7 +98,7 @@ function VidAccountLink({record,accounts,save,busy,onSaved}:{record:Data['vidAcc
   </form>;
 }
 
-export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openImports:()=>void;busy:boolean}){
+export function Accounts({data,save,openImports,compare,busy}:{data:Data;save:Save;openImports:()=>void;compare:()=>void;busy:boolean}){
   const [editing,setEditing]=useState('');
   const [adding,setAdding]=useState(false);
   const known=new Set(data.accounts.map(account=>account.account));
@@ -108,6 +108,7 @@ export function Accounts({data,save,openImports,busy}:{data:Data;save:Save;openI
   return <section className="panel accounts-panel">
     <div className="panel-title"><h2>Account balances</h2><div className="heading-actions">
       <button onClick={openImports}>Import statement</button>
+      <button type="button" disabled={busy} onClick={compare}>Compare account values</button>
       <button className="primary" aria-expanded={adding} onClick={()=>{setEditing('');setAdding(value=>!value);}}><Plus size={16}/>Add manual account</button>
     </div></div>
     {adding&&<div className="account-inline-editor"><h3>New manual account</h3><CashBalanceForm data={data} save={save} close={()=>setAdding(false)}/></div>}

@@ -24,6 +24,8 @@ import {previewImport, state} from '@/lib/vault-workspace';
 import {statementInputFor,StatementMappingRequired} from '@/lib/statement-profiles';
 import {StatementProfiles,type MappingFile} from './statement-profiles';
 import {createExport, workspaceActions} from '@/lib/vault-operations';
+import {importOutcome,previewRule,reconcileAccountValues,rulePreviewPaths,savePreviewedRule,taxEvidence,type RuleImpact} from '@/lib/workspace-insights';
+import {AccountReconciliation,ImportReceipt,RuleImpactPreview,TaxEvidencePanel} from './workspace-insights';
 import type {ClientVault} from '@/lib/vault-client';
 
 type Data=Awaited<ReturnType<typeof state>>;
@@ -93,6 +95,10 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [taxSection,setTaxSection]=useState('readiness');
  const [importAccount,setImportAccount]=useState('');
  const [uploadErrors,setUploadErrors]=useState<string[]>([]);
+ const [importReceipt,setImportReceipt]=useState<ReturnType<typeof importOutcome>|null>(null);
+ const [ruleChange,setRuleChange]=useState<{route:string;input:unknown;year:number;impact:RuleImpact}|null>(null);
+ const [comparison,setComparison]=useState<ReturnType<typeof reconcileAccountValues>|null>(null);
+ const [eventEvidence,setEventEvidence]=useState<{id:string;value:ReturnType<typeof taxEvidence>}|null>(null);
  const [categoryProgress,setCategoryProgress]=useState<{done:number;total:number}|null>(null);
  const [taxAiProgress,setTaxAiProgress]=useState<{done:number;total:number}|null>(null);
  const [transferAiProgress,setTransferAiProgress]=useState<{done:number;total:number}|null>(null);
@@ -134,7 +140,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    const result=await work();
    await load();
    if(result&&typeof result==='object'&&'added' in result&&'duplicates' in result){
-    setMessage(`Imported ${result.added} transactions · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':''));
+    setMessage(`Imported ${result.added} source rows · ${result.duplicates} duplicates skipped`+('fxUnavailable' in result&&result.fxUnavailable?' · Historical FX unavailable. Retry from Portfolio.':''));
    }else if(result&&typeof result==='object'&&'saved' in result&&'remaining' in result){
     setMessage(`${result.saved} exchange rates added · ${result.remaining} still unavailable`);
    }else setMessage(success);
@@ -146,7 +152,30 @@ export default function Workspace({vault}:{vault:ClientVault}){
   const result=await api('imports/commit',{ids});
   setPreview(previous=>previous.filter(item=>!ids.includes(item.id)));
   const [fx]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{})]);
+  const receipt=await vault.read(workspace=>importOutcome(workspace,ids,dataYear));
+  setImportReceipt(receipt);
   return {...result,fxUnavailable:fx.status==='rejected'};
+ }
+ async function showRulePreview(route:string,input:unknown){
+  setBusy(true);setError('');setMessage('');
+  try{
+   const year=dataYear;
+   const impact=await previewRule(vault,route,input,year);
+   setRuleChange({route,input,year,impact});
+  }catch(error){setError((error as Error).message);}
+  finally{setBusy(false);}
+  return false;
+ }
+ function saveWithPreview(route:string,input:unknown,success='Saved'){
+  return rulePreviewPaths.has(route.split('?')[0])?showRulePreview(route,input):action(()=>api(route,input),success);
+ }
+ async function showComparison(initial=''){
+  setBusy(true);setError('');
+  try {
+   setComparison(await vault.read(workspace=>reconcileAccountValues(workspace,dataYear)));
+   setModal({type:'reconciliation',id:initial});
+  }catch(error){setError((error as Error).message);}
+  finally{setBusy(false);}
  }
  async function runCategoryAnalysis(retry=false){
   try{
@@ -176,8 +205,13 @@ export default function Workspace({vault}:{vault:ClientVault}){
   if(input.transfer){
    const event=data?.events.find(item=>item.id===input.eventId);
    const transferYear=event?taxDate(event.date).slice(0,4):dataYear;
-   return action(()=>api('category/transfer?year='+transferYear,{eventId:input.eventId,matching:input.learn,
-    ...(input.peerId?{peerId:input.peerId}:input.account?{account:input.account}:{})}),'Marked as transfer');
+   const route='category/transfer?year='+transferYear;
+   const choice={eventId:input.eventId,matching:input.learn,...(input.peerId?{peerId:input.peerId}:input.account?{account:input.account}:{})};
+   return input.learn?showRulePreview(route,choice):action(()=>api(route,choice),'Marked as transfer');
+  }
+  if(input.learn&&data){
+   return generateCategoryAlias(vault,data,input.eventId,input.category??input.newCategory??'').catch(()=>null)
+    .then(alias=>showRulePreview('category/confirm?year='+dataYear,{...input,alias}));
   }
   return action(async()=>{
    const name=input.category??input.newCategory??'';
@@ -257,6 +291,15 @@ export default function Workspace({vault}:{vault:ClientVault}){
   }catch(error){setError((error as Error).message);}
  }
  const modalEvent=modal&&data?.events.find(e=>e.id===modal.id);
+ const evidenceEventId=modal?.type==='event'?modal.id:null;
+ useEffect(()=>{
+  if(!evidenceEventId)return;
+  let active=true;
+  vault.read(workspace=>taxEvidence(workspace,evidenceEventId,dataYear)).then(value=>{
+   if(active)setEventEvidence({id:evidenceEventId,value});
+  }).catch(()=>{if(active)setEventEvidence({id:evidenceEventId,value:null});});
+  return ()=>{active=false;};
+ },[vault,evidenceEventId,dataYear]);
  const transferPeer=modalEvent?.transfer;
  return <div className="app-shell" data-theme={dark?'dark':'light'}>
   <a className="skip-link" href="#workspace-main" onClick={event=>{event.preventDefault();document.getElementById('workspace-main')?.focus();}}>Skip to content</a>
@@ -310,8 +353,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
    {tab==='expenses'&&<SpendingHome data={data} period={period} setPeriod={setPeriod} account={spendingAccount} setAccount={setSpendingAccount} openEvent={openEvent} entry={entry}
     changeCategory={(eventId,category)=>void confirmCategory({eventId,category,learn:true})}/>}
    {tab==='reports'&&<ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/>}
- {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} save={(path,body)=>action(()=>api(path,body))}/>}
- {tab==='assets'&&<>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
+ {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} compare={()=>void showComparison()} save={(path,body)=>action(()=>api(path,body))}/>}
+ {tab==='assets'&&<><div className="toolbar"><button type="button" disabled={busy} onClick={()=>void showComparison(portfolioAccount)}>Compare account values</button></div>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
  {tab==='transactions'&&<>
  <section className="panel table-wrap"><table className="responsive-records">
  <thead><tr><th>Date</th><th>Transaction</th><th>Account</th><th>Category</th><th>Asset</th><th>Quantity</th><th>Amount</th><th>Status</th></tr></thead>
@@ -376,6 +419,10 @@ export default function Workspace({vault}:{vault:ClientVault}){
    close={()=>setMappingFiles(previous=>previous.slice(1))} reload={load}
    stage={(result,filename)=>setPreview(previous=>[...previous.filter(item=>item.id!==result.id),{...result,filename}])}/>
   {uploadErrors.length>0&&<section className="panel" role="alert"><h2>Files that need attention</h2><ul>{uploadErrors.map(item=><li key={item}>{item}</li>)}</ul><p>Fix the listed files and upload them again. You can confirm the files that were recognized.</p></section>}
+  {importReceipt&&<ImportReceipt result={importReceipt} navigate={(view,reviewYear)=>{
+   if(reviewYear)setYear(reviewYear);
+   navTo(view);
+  }}/>}
   {preview.length>0&&<section className="panel">
    <div className="panel-title"><h2>Review import</h2><button className="primary" disabled={busy||preview.every(item=>item.status==='committed')}
     onClick={()=>void action(()=>confirmImports(preview.filter(item=>item.status!=='committed').map(item=>item.id)),'Statements imported')}>Confirm import</button></div>
@@ -387,7 +434,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
      {typeof item.preview.profileName==='string'&&<small>Profile · {item.preview.profileName} · version {String(item.preview.profileVersion)}</small>}
      {item.status==='committed'?<p>Already imported</p>:item.preview.format==='eds-accounts'?
       <p>{Array.isArray(item.preview.accounts)?item.preview.accounts.length:0} VID account records found</p>:
-      <dl><dt>New transactions</dt><dd>{String(item.preview.added??0)}</dd>
+      <dl><dt>New source rows</dt><dd>{String(item.preview.added??0)}</dd>
        <dt>Duplicates skipped</dt><dd>{String(item.preview.duplicates??0)}</dd>
        <dt>Accounts found</dt><dd>{detected?.accounts?.join(', ')||'None listed'}</dd>
        <dt>Instruments found</dt><dd>{detected?.assets?.length??0}</dd></dl>}
@@ -400,6 +447,9 @@ export default function Workspace({vault}:{vault:ClientVault}){
    <div className="compact-list">{data.imports.map(item=><div className="import-row" key={item.id}><FileText size={22} aria-hidden="true"/>
     <div><strong>{item.filename}</strong><small>{item.format} · {item.scope} · {item.rowCount} rows · {item.status==='preview'?'Awaiting confirmation':'Imported'}</small></div>
     {item.status==='preview'&&<button disabled={busy} onClick={()=>void action(()=>confirmImports([item.id]),'Imported')}>Confirm</button>}
+    {item.status==='committed'&&<button type="button" disabled={busy} onClick={()=>void action(async()=>{
+     setImportReceipt(await vault.read(workspace=>importOutcome(workspace,[item.id],dataYear)));
+    },'')}>View results</button>}
     <button className="danger-text" disabled={busy} onClick={()=>{if(confirm('Remove this statement and rebuild from the remaining imports?'))void action(()=>api('imports/'+item.id,undefined,'DELETE'),'Statement removed');}}>Remove</button>
    </div>)}</div>
    {!data.imports.length&&<Empty>Your imported statements will appear here.</Empty>}
@@ -407,13 +457,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
  </>}
  {tab==='review'&&<>
   {data.year===year&&<TransferReview data={data} busy={busy||!!transferAiProgress||!!taxAiProgress||!!categoryProgress}
-   progress={transferAiProgress} analyze={()=>void runTransferAnalysis()} labelAccount={labelAccount} save={(path,body)=>action(()=>api(path,body),'Transfer updated')}
+   progress={transferAiProgress} analyze={()=>void runTransferAnalysis()} labelAccount={labelAccount} save={(path,body)=>saveWithPreview(path,body,'Transfer updated')}
    openEvent={id=>setModal({type:'event',id})}/>}
   {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress||!!transferAiProgress} confirm={confirmCategory}
-   progress={categoryProgress} analyze={retry=>void runCategoryAnalysis(retry)} applyAll={exclude=>void action(async()=>{
-    try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion,exclude}); }
-    catch(error){await load();throw error;}
-   },'AI-reviewed categories applied')}
+   progress={categoryProgress} analyze={retry=>void runCategoryAnalysis(retry)} applyAll={exclude=>void showRulePreview(
+    'category/apply-ai?year='+dataYear,{version:data.aiReviewVersion,exclude})}
    reject={eventId=>void action(()=>api('category/reject-ai?year='+dataYear,{eventId}),'Suggestion rejected')}/>}
   {data.year===year&&<ReviewQueue key={year} data={data} busy={busy||!!taxAiProgress||!!categoryProgress||!!transferAiProgress}
    progress={taxAiProgress} start={()=>void runTaxAnalysis()} openEvent={id=>setModal({type:'event',id})}
@@ -426,7 +474,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  <section className="panel"><h2>Appearance</h2><div className="section-controls"><label>Theme<select value={dark?'dark':'light'} disabled={busy}
  onChange={event=>{const theme=event.target.value as 'dark'|'light';void action(()=>vault.update(workspace=>{workspace.theme=theme;}));}}><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <label>Start page<select value={startPage} onChange={event=>{const value=event.target.value;setStartPage(value);if(value)localStorage.setItem('korss-start',value);else localStorage.removeItem('korss-start');}}>
- <option value="">Match this device</option><option value="expenses">Spending</option><option value="overview">Overview</option></select></label></div></section><section className="panel"><h2>Taxpayer details</h2><p>Used in XML exports and encrypted with the rest of your workspace.</p><form key={data.settings.id} className="form-grid" onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));await action(()=>api('settings',{...f,costMethodSince:Number(f.costMethodSince)}));}}><label>Full name<input name="name" defaultValue={data.settings.name}/></label><label>Personal code (11 digits)<input name="personalCode" pattern="[0-9]{11}" defaultValue={data.settings.personalCode}/></label><label>Email<input name="email" type="email" defaultValue={data.settings.email}/></label><label>Phone<input name="phone" defaultValue={data.settings.phone}/></label><label>Cost method<select name="costMethod" defaultValue={data.settings.costMethod}><option value="FIFO">FIFO</option><option value="AVERAGE">Weighted average</option></select></label><label>Method first used in<input name="costMethodSince" type="number" defaultValue={data.settings.costMethodSince}/></label><div><button className="primary" disabled={busy}>Save taxpayer settings</button></div></form><small>Imported Revolut sale-lot costs take precedence over reconstructed lots. Method changes require review of Latvia’s ten-year consistency rule.</small></section><section className="panel"><h2>Account tax status</h2><p>Ordinary brokerage is the default. Record a VID registration date and evidence to apply investment-account treatment.</p>{[...new Set(data.events.map(e=>e.account))].map(a=><div className="setting-row" key={a}><span>{a}<small>{data.accounts.find(p=>p.account===a)?.regime||'ordinary'}</small></span><button onClick={()=>setModal({type:'account',id:a})}>Configure</button></div>)}</section><CategorySettings data={data} save={(path,body)=>action(()=>api(path,body))} remove={id=>action(()=>api('categories/rule/'+id,undefined,'DELETE'),'Rule removed')}/><section className="panel"><h2>Market data</h2><p>Portfolio uses dated prices from your trades when available. You can enter a newer EUR valuation. Historical FX uses a public rate table and keeps your transaction dates and currencies in the browser.</p></section><McpSettings vault={vault} onDisconnect={()=>void load().catch(e=>setError(e.message))}/></>}
+ <option value="">Match this device</option><option value="expenses">Spending</option><option value="overview">Overview</option></select></label></div></section><section className="panel"><h2>Taxpayer details</h2><p>Used in XML exports and encrypted with the rest of your workspace.</p><form key={data.settings.id} className="form-grid" onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));await action(()=>api('settings',{...f,costMethodSince:Number(f.costMethodSince)}));}}><label>Full name<input name="name" defaultValue={data.settings.name}/></label><label>Personal code (11 digits)<input name="personalCode" pattern="[0-9]{11}" defaultValue={data.settings.personalCode}/></label><label>Email<input name="email" type="email" defaultValue={data.settings.email}/></label><label>Phone<input name="phone" defaultValue={data.settings.phone}/></label><label>Cost method<select name="costMethod" defaultValue={data.settings.costMethod}><option value="FIFO">FIFO</option><option value="AVERAGE">Weighted average</option></select></label><label>Method first used in<input name="costMethodSince" type="number" defaultValue={data.settings.costMethodSince}/></label><div><button className="primary" disabled={busy}>Save taxpayer settings</button></div></form><small>Imported Revolut sale-lot costs take precedence over reconstructed lots. Method changes require review of Latvia’s ten-year consistency rule.</small></section><section className="panel"><h2>Account tax status</h2><p>Ordinary brokerage is the default. Record a VID registration date and evidence to apply investment-account treatment.</p>{[...new Set(data.events.map(e=>e.account))].map(a=><div className="setting-row" key={a}><span>{a}<small>{data.accounts.find(p=>p.account===a)?.regime||'ordinary'}</small></span><button onClick={()=>setModal({type:'account',id:a})}>Configure</button></div>)}</section><CategorySettings data={data} save={(path,body)=>saveWithPreview(path,body)} remove={id=>action(()=>api('categories/rule/'+id,undefined,'DELETE'),'Rule removed')}/><section className="panel"><h2>Market data</h2><p>Portfolio uses dated prices from your trades when available. You can enter a newer EUR valuation. Historical FX uses a public rate table and keeps your transaction dates and currencies in the browser.</p></section><McpSettings vault={vault} onDisconnect={()=>void load().catch(e=>setError(e.message))}/></>}
  </>}
  </main></div>
  <nav className="mobile-navigation" aria-label="Main navigation">
@@ -438,12 +486,23 @@ export default function Workspace({vault}:{vault:ClientVault}){
   <h2>More</h2><nav aria-label="More workspace views">{navigation.filter(item=>!mobileIds.includes(item.id)).map(navItem)}</nav>
   <button onClick={()=>void vault.signOut().catch(()=>undefined)}><LogOut size={16}/>Sign out</button>
  </WorkspaceDialog>}
- {modal&&data&&<WorkspaceDialog kind={modal.type==='daily'?'entry-dialog':'record-dialog'} label={modal.type==='daily'?'Add transaction':modal.type==='event'?'Transaction details':'Edit record'} close={()=>setModal(null)}>
+ {ruleChange&&<WorkspaceDialog kind="record-dialog" label="Rule impact" close={()=>setRuleChange(null)}>
+  {error&&<p className="notice error" role="alert">{error}</p>}
+  <RuleImpactPreview impact={ruleChange.impact} labelAccount={labelAccount}/>
+  <div className="toolbar"><button type="button" onClick={()=>setRuleChange(null)}>Cancel</button>
+   <button className="primary" type="button" disabled={busy} onClick={async()=>{
+    if(await action(()=>savePreviewedRule(vault,ruleChange.route,ruleChange.input,ruleChange.year,ruleChange.impact.signature),'Rule changes saved'))setRuleChange(null);
+   }}>Save changes</button></div>
+ </WorkspaceDialog>}
+ {modal&&data&&<WorkspaceDialog kind={modal.type==='daily'?'entry-dialog':'record-dialog'} label={modal.type==='daily'?'Add transaction':modal.type==='event'?'Transaction details':modal.type==='reconciliation'?'Compare account values':'Edit record'} close={()=>setModal(null)}>
  {error&&<p className="notice error" role="alert">{error}</p>}
+ {modal.type==='reconciliation'&&comparison&&<AccountReconciliation rows={comparison} initial={modal.id} openAsset={id=>setModal({type:'asset',id})}/>}
  {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.description}</h2>
  {modalEvent.symbol&&<AssetLabel assetKey={modalEvent.assetClass+':'+modalEvent.symbol} lookup={lookup}/>}
  <p>{taxDate(modalEvent.date)} · <TransactionAccount account={modalEvent.account} route={data.transfers[modalEvent.id]} label={labelAccount}/></p>
  {transferPeer?.peerId&&<button className="text-button" onClick={()=>openEvent(transferPeer.peerId)}>Open matching transaction</button>}
+ {eventEvidence?.id===modalEvent.id&&eventEvidence.value&&(modalEvent.warnings.length>0||tab==='taxes'||eventEvidence.value.needed.length>0)&&
+  <TaxEvidencePanel evidence={eventEvidence.value}/>}
  {modalEvent.rawKind.startsWith('bank-')&&<form className="inline-form" onSubmit={async event=>{
  const form=event.currentTarget;
  event.preventDefault();
@@ -451,7 +510,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  if(await action(()=>api('bank/classify',{eventId:modalEvent.id,kind})))setModal(null);
  }}><label>Bank transaction type<select name="kind" defaultValue={modalEvent.kind}>
  {modalEvent.legs[0]?.quantity.startsWith('-')?<option value="EXPENSE">Spending</option>:<><option value="INCOME">Income</option><option value="REFUND">Refund</option></>}
- <option value="INTERNAL">Transfer</option></select></label><button disabled={busy}>Save transaction type</button></form>}{modalEvent.warnings.map(w=><p className="notice" key={w}>{w}</p>)}{!modalEvent.rawKind.startsWith('bank-')&&<form onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const ok=await action(()=>api('review',{eventId:modal.id,treatment:f.treatment,basisEur:f.basisEur||null,receivedAt:f.receivedAt||null,note:f.note}));if(ok)setModal(null);}}><label>Tax treatment<select name="treatment" defaultValue={modalEvent.treatment||'unresolved'}><option value="unresolved">Needs review</option><option value="income">Taxable income at receipt (review annual rate)</option><option value="exempt">Exempt income with supporting evidence</option><option value="rebate">Purchase rebate / cashback</option><option value="zero-basis">Documented zero acquisition cost</option><option value="reviewed">Reviewed classification</option></select></label><label>Verified acquisition cost in EUR (optional)<input name="basisEur" inputMode="decimal" defaultValue={modalEvent.basisEur||''} placeholder="Leave blank to use imported lots"/></label><label>Verified receipt date (optional)<input name="receivedAt" type="date"/></label><label>Reason and supporting evidence<textarea name="note" required minLength={5} placeholder="Explain the correction and identify the supporting record."/></label><button className="primary" disabled={busy}>Save review</button></form>}<button className="text-button" onClick={async()=>{const r=await api("source?id="+modalEvent.sourceIds.join(","),undefined,"GET");alert(JSON.stringify(r,null,2));}}>View original statement rows</button>{modalEvent.rawKind==="manual"&&<button onClick={async()=>{if(confirm("Delete this manual entry?")){await action(()=>api("manual/"+modalEvent.id,undefined,"DELETE"));setModal(null);}}}>Delete entry</button>}<details><summary>Source references and normalized record</summary><pre>{JSON.stringify(modalEvent,null,2)}</pre></details></>}
+ <option value="INTERNAL">Transfer</option></select></label><button disabled={busy}>Save transaction type</button></form>}{modalEvent.warnings.map(w=><p className="notice" key={w}>{w}</p>)}{!modalEvent.rawKind.startsWith('bank-')&&<form onSubmit={async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const ok=await action(()=>api('review',{eventId:modal.id,treatment:f.treatment,basisEur:f.basisEur||null,receivedAt:f.receivedAt||null,note:f.note}));if(ok)setModal(null);}}><label>Tax treatment<select name="treatment" defaultValue={modalEvent.treatment||'unresolved'}><option value="unresolved">Needs review</option><option value="income">Taxable income at receipt (review annual rate)</option><option value="exempt">Exempt income with supporting evidence</option><option value="rebate">Purchase rebate / cashback</option><option value="zero-basis">Documented zero acquisition cost</option><option value="reviewed">Reviewed classification</option></select></label><label>Verified acquisition cost in EUR (optional)<input name="basisEur" inputMode="decimal" defaultValue={modalEvent.basisEur||''} placeholder="Leave blank to use imported lots"/></label><label>Verified receipt date (optional)<input name="receivedAt" type="date" defaultValue={eventEvidence?.id===modalEvent.id?eventEvidence.value?.review?.receivedAt??'':''}/></label><label>Reason and supporting evidence<textarea name="note" required minLength={5} placeholder="Explain the correction and identify the supporting record."/></label><button className="primary" disabled={busy}>Save review</button></form>}<button className="text-button" onClick={async()=>{const r=await api("source?id="+modalEvent.sourceIds.join(","),undefined,"GET");alert(JSON.stringify(r,null,2));}}>View original statement rows</button>{modalEvent.rawKind==="manual"&&<button onClick={async()=>{if(confirm("Delete this manual entry?")){await action(()=>api("manual/"+modalEvent.id,undefined,"DELETE"));setModal(null);}}}>Delete entry</button>}<details><summary>Source references and normalized record</summary><pre>{JSON.stringify(modalEvent,null,2)}</pre></details></>}
  {modal.type==='cash-balance'&&<><h2>Update cash balance</h2><p>Enter the actual EUR balance for the date shown. Expenses you record afterward update the balance.</p>
  <CashBalanceForm key={modal.id} account={modal.id} data={data} close={()=>setModal(null)} save={(path,body)=>action(()=>api(path,body))}/></>}
  {modal.type==='daily'&&<DailyEntry key={modal.id+entryCategory} category={entryCategory} initial={modal.id} account={entryAccount} data={data} close={()=>setModal(null)} save={(path,body)=>action(()=>api(path,body))}/>}
