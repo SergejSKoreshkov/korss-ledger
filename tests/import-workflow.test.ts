@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commitImport, deleteImport, emptyWorkspace, previewImport, state} from '../src/lib/vault-workspace';
+import {commitImport, defaultAccount, deleteImport, emptyWorkspace, previewImport, state} from '../src/lib/vault-workspace';
 import {portfolioHistory, workspaceActions} from '../src/lib/vault-operations';
 import type {ClientVault} from '../src/lib/vault-client';
 import {parseStatement} from '../src/lib/parser';
@@ -11,6 +11,8 @@ import {categoryAiRequest,sanitizeCategorySuggestions} from '../src/lib/category
 import {analyzeCategories} from '../src/lib/category-ai-client';
 import {analyzeTaxReviews} from '../src/lib/tax-review-ai-client';
 import {sanitizeTaxAiResult,taxAiRequest} from '../src/lib/tax-review-ai';
+import {analyzeTransferGroups} from '../src/lib/transfer-review-ai-client';
+import {bankAccountKey} from '../src/lib/normalize';
 
 const bytes = (value:string) => new TextEncoder().encode(value);
 
@@ -190,9 +192,66 @@ test('AI recovers merchant names from Swedbank card labels without using transac
   const data=state(workspace,2026);
   assert.deepEqual(new Set(data.categoryCandidates.map(row=>row.merchant)),
     new Set(['nya example services','example sushi','example doner','examplecar','example market','sample payer']));
-  assert.deepEqual(data.categoryReviewCoverage,{eligible:6,noSuggestion:0,missingLabel:1});
-  assert.equal(data.pendingCategories.find(row=>row.description.startsWith('Revolut'))?.count,1);
+  assert.deepEqual(data.categoryReviewCoverage,{eligible:6,noSuggestion:0,missingLabel:0});
+  assert.equal(data.transferGroups.find(group=>group.hint==='topup')?.items.length,1);
   assert.equal(data.income.rows[0].pendingCategory,true);
+});
+
+test('one AI transfer approval remembers the Krājrīks route and links a later statement peer',async context=>{
+ const {workspace,api,add,vault}=fixture();
+ const main='LV00HABA0000000000001',savings='LV00HABA0000000000002';
+ const target=bankAccountKey('main',savings);
+ workspace.accounts.push({...defaultAccount(target),displayName:'Swedbank Savings'});
+ const header='Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;\n';
+ const withdrawal=(day:string,amount:number)=>`${main};20;${day};Example Payer;Izmaksa no Krājrīka;${amount};EUR;K;ref${amount};TRANSFER;\n`;
+ add('swedbank.csv',header+withdrawal('01.02.2026',50)+withdrawal('02.02.2026',100)+
+  `${main};20;02.02.2026;;Pamata komplekta mēneša maksa 01.2026;2,50;EUR;D;fee123;FEE;\n`);
+ const before=state(workspace,2026);
+ assert.equal(before.transferGroups.length,1);
+ assert.equal(before.transferGroups[0].items.length,2);
+ assert.equal(before.expenses.rows[0].category,'Fees');
+ context.mock.method(globalThis,'fetch',async (url:RequestInfo|URL,options?:RequestInit)=>{
+  assert.equal(url,'/api/transfers/ai');
+  assert.deepEqual(JSON.parse(String(options?.body)),{entries:[{id:0,evidence:'savings_label',count:2}]});
+  return Response.json([{id:0,suggest:true}]);
+ });
+ await analyzeTransferGroups(vault,2026,()=>{});
+ const [draft]=state(workspace,2026).transferAiReviewed;
+ assert.equal(draft.target,target);
+ assert.equal(Object.keys(workspace.transferRules??{}).length,0);
+ await api('transfers/apply-ai?year=2026',{ids:[draft.id]});
+ add('next.csv','Date,Account,Description,Amount,Currency,Kind,Reference\n'+
+  `2026-02-02,${savings},Savings transfer,-100,EUR,transfer,NEXT1\n`);
+ add('swedbank-next.csv',header+withdrawal('03.02.2026',70));
+ const after=state(workspace,2026);
+ assert.equal(after.income.total,'0.00');
+ assert.equal(after.events.find(event=>event.account===bankAccountKey('main',main)&&event.gross==='100')?.transfer?.peerId?.length,64);
+ assert.equal(after.events.find(event=>event.gross==='70')?.transfer?.account,target);
+ assert.equal(after.transferGroups.length,0);
+ await api('transfers/remove-rule?year=2026',{id:draft.key});
+ assert.equal(state(workspace,2026).events.find(event=>event.gross==='70')?.transfer,undefined);
+});
+
+test('statement-purpose suggestions use local labels and require confirmation',async context=>{
+ const {workspace,add,vault}=fixture();
+ add('bank.csv','Date,Description,Amount,Currency,Merchant\n2026-03-01,Example Payer · Sushi,12,EUR,Example Payer\n');
+ workspace.categoryAiEnabled=true;
+ context.mock.method(globalThis,'fetch',async ()=>assert.fail('Private payment context should stay local'));
+ assert.equal(await analyzeCategories(vault,2026),1);
+ const after=state(workspace,2026);
+ assert.equal(after.aiReviewedCategories[0].category,'Reimbursements');
+ assert.equal(after.aiReviewedCategories[0].confidence,'low');
+ assert.equal(after.income.rows[0].pendingCategory,true);
+});
+
+test('tax review separates explicit card cashback from ambiguous referral labels',()=>{
+ const {workspace,add}=fixture();
+ add('crypto_sample.csv','Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n'+
+  '2026-01-03 12:00:00,Card Cashback,CRO,1,,,EUR,0.2,0.2,referral_card_cashback,\n'+
+  '2026-01-04 12:00:00,Referral cashback,CRO,1,,,EUR,0.2,0.2,referral_card_cashback,\n');
+ const cases=state(workspace,2026).taxAiPending;
+ assert.deepEqual(new Set(cases.map(item=>item.treatment)),new Set(['rebate',null]));
+ assert.equal(workspace.reviews.length,0);
 });
 
 test('AI scans all years in one action and stages the results until Apply all',async context=>{

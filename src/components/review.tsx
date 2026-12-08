@@ -22,6 +22,7 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
   const groups=data.groups.filter(group=>!staged.has(group.key));
   const count = groups.reduce((sum,group)=>sum+group.items.length,0);
   const stagedCount=taxAiReviewed.reduce((sum,item)=>sum+item.group.items.length,0);
+  const eventsById=new Map(data.events.map(event=>[event.id,event]));
   const decision=(path:string,id?:string)=>save(path+'?year='+year,{version:taxAiVersion,...(id?{id}:{})});
   return <>
   {!!staged.size&&<section className="panel" aria-labelledby="ai-tax-reviewed">
@@ -36,10 +37,27 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-approve',id)}>Approve group</button>
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-dismiss',id)}>Review manually</button>
         </div></div>}/>)}
-    {taxAiEvidence.map(({group,id,note,focus})=><ReviewGroup key={id} group={group} year={year} busy={busy} openEvent={openEvent} save={save}
+    {taxAiEvidence.map(({group,id,note,focus,relatedIds})=><ReviewGroup key={id} group={group} year={year} busy={busy} openEvent={openEvent} save={save}
       evidence={<div>
         <p><strong>Evidence needs review</strong> · {note}</p>
         <p>{taxReviewSteps[focus]}</p>
+        {group.kind==='DIVIDEND'&&<details><summary>Imported dividend evidence</summary>
+          <ul>{group.items.map(({eventId})=>{
+            const event=eventsById.get(eventId);
+            return event&&<li key={eventId}><button className="text-button" type="button" onClick={()=>openEvent(eventId)}>
+              {event.symbol} · {event.date.slice(0,10)} · {event.country||'Issuer country unavailable'} ·
+              {event.withholding===undefined?' Withholding unavailable':` Withheld ${event.withholding} ${event.currency}`}
+            </button></li>;
+          })}</ul>
+        </details>}
+        {!!relatedIds?.length&&<details><summary>Possible matching statement entries</summary>
+          <ul>{relatedIds.map(eventId=>{
+            const event=eventsById.get(eventId);
+            return event&&<li key={eventId}><button className="text-button" type="button" onClick={()=>openEvent(eventId)}>
+              {event.date.slice(0,10)} · {event.description} · {event.gross} {event.currency}
+            </button></li>;
+          })}</ul>
+        </details>}
         <button type="button" disabled={busy} onClick={()=>void decision('review/ai-dismiss',id)}>Move to manual review</button>
       </div>}/>)}
   </section>}

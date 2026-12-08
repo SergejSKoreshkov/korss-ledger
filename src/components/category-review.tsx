@@ -10,7 +10,7 @@ type Direction='all'|ReviewItem['direction'];
 export type CategoryConfirmation={eventId:string;category?:string;newCategory?:string;transfer?:boolean;peerId?:string;account?:string;learn:boolean};
 
 export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progress}:{
- data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;analyze:()=>void;applyAll:(exclude:string[])=>void;reject:(eventId:string)=>void;
+ data:Data;busy:boolean;confirm:(value:CategoryConfirmation)=>Promise<boolean>;analyze:(retry?:boolean)=>void;applyAll:(exclude:string[])=>void;reject:(eventId:string)=>void;
  progress:{done:number;total:number}|null;
 }) {
  const [direction,setDirection]=useState<Direction>('all');
@@ -42,7 +42,10 @@ export function CategoryReview({data,busy,confirm,analyze,applyAll,reject,progre
   <section className="panel category-review" aria-labelledby="category-review-title">
    <div className="panel-title">
     <div><h2 id="category-review-title">Category confirmations</h2><p role="status">{count.toLocaleString('en-IE')} {count===1?'transaction needs':'transactions need'} manual review in {data.year}</p></div>
-    {data.categoryAiEnabled&&(data.categoryCandidates.length>0||progress)&&<button type="button" disabled={busy||!!progress} onClick={analyze}>Analyze with AI</button>}
+    {data.categoryAiEnabled&&<div className="category-review-actions">
+     {(data.categoryCandidates.length>0||progress)&&<button type="button" disabled={busy||!!progress} onClick={()=>analyze()}>Analyze with AI</button>}
+     {!!data.categoryRetryCandidates.length&&<button type="button" disabled={busy||!!progress} onClick={()=>analyze(true)}>Retry unmatched with AI</button>}
+    </div>}
    </div>
    {progress&&<p role="status">Analyzing merchant and payer names across all years · {progress.done} of {progress.total}</p>}
    {!progress&&data.categoryAiEnabled&&count>0&&<p>

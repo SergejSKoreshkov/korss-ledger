@@ -5,7 +5,7 @@ import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 import type {z} from 'zod';
 
-export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai',input:unknown,key?:string) {
+export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai'|'transfers/ai',input:unknown,key?:string) {
  const response=await fetch('/api/'+path,{
   method:'POST',headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
   body:JSON.stringify(input),signal:AbortSignal.timeout(20000)
@@ -23,7 +23,7 @@ async function ask(vault:ClientVault,input:z.infer<typeof categoryAiRequest>,key
  return categoryAiResult.parse(await requestLedgerAi(vault,'categories/ai',input,key));
 }
 
-export async function analyzeCategories(vault:ClientVault,year:number,onProgress?:(done:number,total:number)=>void) {
+export async function analyzeCategories(vault:ClientVault,year:number,onProgress?:(done:number,total:number)=>void,retry=false) {
  const {data,key}=await vault.read(workspace=>({data:state(workspace,year),key:workspace.categoryOpenAiKey}));
  if(!data.categoryAiEnabled)return 0;
  const categories={
@@ -31,14 +31,20 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
   income:data.incomeCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40)
  };
  const listed={spending:data.spendingCategories,income:data.incomeCategories};
- const entries=data.categoryCandidates;
+ const pending=retry?data.categoryRetryCandidates:data.categoryCandidates;
+ const entries=pending.filter(entry=>!entry.localCategory);
  const staged=new Map<string,CategorySuggestion>();
- onProgress?.(0,entries.length);
+ for(const {direction,merchant,localCategory} of pending){
+  if(localCategory)staged.set(categorySuggestionKey(direction,merchant),{
+   direction,merchant,category:localCategory,proposed:true,confidence:'low',alias:null
+  });
+ }
+ onProgress?.(staged.size,pending.length);
  try {
   for(let offset=0;offset<entries.length;offset+=16){
    const batch=entries.slice(offset,offset+16);
    const basis={spending:categoryBasis(listed.spending),income:categoryBasis(listed.income)};
-   const results=await ask(vault,{purpose:'classify',entries:batch,categories},key);
+   const results=await ask(vault,{purpose:'classify',entries:batch.map(({direction,merchant})=>({direction,merchant})),categories},key);
    const matches=new Map(results.map(item=>[categorySuggestionKey(item.direction,item.merchant),item]));
    for(const entry of batch){
     const id=categorySuggestionKey(entry.direction,entry.merchant);
@@ -51,7 +57,7 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
     }
     staged.set(id,{...(match??{...entry,category:null,confidence:'low' as const,alias:null}),basis:basis[entry.direction]});
    }
-   onProgress?.(staged.size,entries.length);
+   onProgress?.(staged.size,pending.length);
   }
  } finally {
   if(staged.size)await vault.update(workspace=>{

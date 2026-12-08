@@ -238,6 +238,32 @@ export function workspaceActions(vault: ClientVault) {
         const {eventId,peerId}=z.strictObject({eventId:z.string().min(1),peerId:z.string().min(1)}).parse(input);
         saveTransferLink(workspace,state(workspace,year).events,eventId,peerId);
         record(workspace,'transfer.link',{eventId,peerId});
+      } else if (path==='transfers/remember'||path==='transfers/apply-ai') {
+        const data=state(workspace,year);
+        const choices=path==='transfers/remember'?[z.strictObject({id:reviewDigest,account:accountName}).parse(input)]:
+          z.strictObject({ids:z.array(reviewDigest).min(1).max(5000)}).parse(input).ids.map(id=>{
+            const draft=data.transferAiReviewed.find(group=>group.id===id);
+            if(!draft?.target)throw Error('Transfer suggestions changed. Check the refreshed list.');
+            return {id,account:draft.target};
+          });
+        const rules=choices.map(({id,account})=>{
+          const group=data.transferGroups.find(item=>item.id===id);
+          if(!group?.canRemember||account===group.items[0].account||!data.accounts.some(item=>item.account===account)){
+            throw Error('Choose a tracked account for this transfer group.');
+          }
+          return {key:group.key,account:group.items[0].account,target:account,label:group.label};
+        });
+        workspace.transferRules??={};
+        for(const {key,...rule} of rules)workspace.transferRules[key]=rule;
+        record(workspace,'transfer.rules.save',{count:rules.length,year});
+      } else if(path==='transfers/remove-rule'){
+        const {id}=z.strictObject({id:reviewDigest}).parse(input);
+        if(workspace.transferRules)delete workspace.transferRules[id];
+        record(workspace,'transfer.rules.remove',{id});
+      } else if(path==='transfers/reject-ai'){
+        const {id}=z.strictObject({id:reviewDigest}).parse(input);
+        if(!state(workspace,year).transferAiReviewed.some(group=>group.id===id))throw Error('The transfer suggestion changed.');
+        workspace.transferAiAccepted![id]=false;
       } else if (path==='transfers/target') {
         const {eventId,account}=z.strictObject({eventId:z.string().min(1),account:accountName}).parse(input);
         saveTransferTarget(workspace,state(workspace,year).events,eventId,account);

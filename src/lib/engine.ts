@@ -1,7 +1,7 @@
 import { D, taxDate, assetKey, isFiat, roundMoney } from './money';
 import type { Event, FxValue, TaxLine, AccountPolicy } from './types';
 import Decimal from 'decimal.js';
-import {categoryMatchText,merchantIdentity,type CategoryDirection} from './category-matching';
+import {bankStatementCategory,categoryMatchText,merchantIdentity,type CategoryDirection} from './category-matching';
 export {categoryMatchText} from './category-matching';
 type Lot = { quantity: Decimal; cost: Decimal|null; currency: string; acquired: string; warnings: string[] };
 export type TaxReport = ReturnType<typeof calculateYear>;
@@ -175,7 +175,7 @@ export function positions(events:Event[]) {
  for(const e of events)for(const leg of e.legs){const id=`${e.account}|${leg.asset}`;const item=balances.get(id)||{key:leg.asset,account:e.account,quantity:D(0)};item.quantity=item.quantity.plus(leg.quantity);balances.set(id,item);}
  return [...balances.values()].filter(b=>b.quantity.abs().gt('0.0000000001')).map(b=>({...b,quantity:b.quantity.toFixed(),warning:b.quantity.lt(0)&&!b.key.startsWith('cash:')?'Negative balance: missing history or a corporate action needs review.':null}));
 }
-export const defaultCategories = ['Groceries','Dining','Transport','Shopping','Subscriptions','Housing','Health','Travel','Entertainment','Collectibles','Fees','Other'];
+export const defaultCategories = ['Groceries','Dining','Transport','Shopping','Subscriptions','Housing','Health','Travel','Entertainment','Collectibles','Fees','Interest paid','Loan repayments','Other'];
 export const defaultCategoryMatches:Record<string,string[]> = {
  Groceries:['rimi','lidl','maxima','grocery','aldi','elvi','top','mego'],
  Dining:['wolt','bolt food','kfc','restaurant','restorāns','cafe','pizza','hacapur'],
@@ -224,7 +224,8 @@ export function budgetDirection(event:Event):CategoryDirection|null {
 export function budgetCategory(event:Event,overrides:Record<string,string>,rules:CategoryRule[]) {
  const direction=budgetDirection(event);
  if(!direction)return null;
- return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction));
+ return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction))||
+   (direction==='spending'&&event.rawKind==='bank-swedbank'?bankStatementCategory(event.description):null);
 }
 export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {
  const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>{

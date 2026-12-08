@@ -1,4 +1,5 @@
 import {D,taxDate} from './money';
+import {maskedRevolutTopUp} from './category-matching';
 import type {Event,ReviewValue,SourceRow} from './types';
 
 export function linkTransfer(out:Event, into:Event){
@@ -231,7 +232,9 @@ export function transferIssues(events:Event[],rows:Map<string,SourceRow>,decisio
     const other=byId.get(candidate.eventId)!;
     return other.sourceIds.length>0&&['INCOME','DEPOSIT','REFUND'].includes(other.kind);
    });
-   if(candidates.length)issues.push({...describe(event),status:'possible',missing,candidates});
+   if(candidates.length||event.rawKind==='bank-swedbank'&&maskedRevolutTopUp.test(event.description)){
+    issues.push({...describe(event),status:'possible',missing,candidates});
+   }
   }
  }
  return issues.sort((a,b)=>b.date.localeCompare(a.date));

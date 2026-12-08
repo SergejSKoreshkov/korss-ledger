@@ -19,6 +19,7 @@ import {ReviewQueue} from './review';
 import {CategoryReview,type CategoryConfirmation} from './category-review';
 import {analyzeCategories,generateCategoryAlias} from '@/lib/category-ai-client';
 import {analyzeTaxReviews} from '@/lib/tax-review-ai-client';
+import {analyzeTransferGroups} from '@/lib/transfer-review-ai-client';
 import {previewImport, state} from '@/lib/vault-workspace';
 import {statementInputFor,StatementMappingRequired} from '@/lib/statement-profiles';
 import {StatementProfiles,type MappingFile} from './statement-profiles';
@@ -94,6 +95,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [uploadErrors,setUploadErrors]=useState<string[]>([]);
  const [categoryProgress,setCategoryProgress]=useState<{done:number;total:number}|null>(null);
  const [taxAiProgress,setTaxAiProgress]=useState<{done:number;total:number}|null>(null);
+ const [transferAiProgress,setTransferAiProgress]=useState<{done:number;total:number}|null>(null);
  const [mappingFiles,setMappingFiles]=useState<MappingFile[]>([]);
  const [portfolioAccount,setPortfolioAccount]=useState('');
  const [portfolioRange,setPortfolioRange]=useState<number|'all'>(90);
@@ -146,13 +148,21 @@ export default function Workspace({vault}:{vault:ClientVault}){
   const [fx]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{})]);
   return {...result,fxUnavailable:fx.status==='rejected'};
  }
- async function runCategoryAnalysis(){
+ async function runCategoryAnalysis(retry=false){
   try{
    await action(async()=>{
-    try { await analyzeCategories(vault,dataYear,(done,total)=>setCategoryProgress({done,total})); }
+    try { await analyzeCategories(vault,dataYear,(done,total)=>setCategoryProgress({done,total}),retry); }
     catch(error){await load();throw error;}
    },'AI analysis complete. Any unmatched entries remain in Category confirmations.');
   }finally{setCategoryProgress(null);}
+ }
+ async function runTransferAnalysis(){
+  try{
+   await action(async()=>{
+    try { await analyzeTransferGroups(vault,year,(done,total)=>setTransferAiProgress({done,total})); }
+    catch(error){await load();throw error;}
+   },'Transfer analysis complete');
+  }finally{setTransferAiProgress(null);}
  }
  async function runTaxAnalysis(){
   try{
@@ -396,15 +406,16 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </section>
  </>}
  {tab==='review'&&<>
-  {data.year===year&&<TransferReview data={data} busy={busy} labelAccount={labelAccount} save={(path,body)=>action(()=>api(path,body),'Transfer updated')}
+  {data.year===year&&<TransferReview data={data} busy={busy||!!transferAiProgress||!!taxAiProgress||!!categoryProgress}
+   progress={transferAiProgress} analyze={()=>void runTransferAnalysis()} labelAccount={labelAccount} save={(path,body)=>action(()=>api(path,body),'Transfer updated')}
    openEvent={id=>setModal({type:'event',id})}/>}
-  {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress} confirm={confirmCategory}
-   progress={categoryProgress} analyze={()=>void runCategoryAnalysis()} applyAll={exclude=>void action(async()=>{
+  {data.year===year&&<CategoryReview key={year} data={data} busy={busy||!!categoryProgress||!!taxAiProgress||!!transferAiProgress} confirm={confirmCategory}
+   progress={categoryProgress} analyze={retry=>void runCategoryAnalysis(retry)} applyAll={exclude=>void action(async()=>{
     try { return await api('category/apply-ai?year='+dataYear,{version:data.aiReviewVersion,exclude}); }
     catch(error){await load();throw error;}
    },'AI-reviewed categories applied')}
    reject={eventId=>void action(()=>api('category/reject-ai?year='+dataYear,{eventId}),'Suggestion rejected')}/>}
-  {data.year===year&&<ReviewQueue key={year} data={data} busy={busy||!!taxAiProgress||!!categoryProgress}
+  {data.year===year&&<ReviewQueue key={year} data={data} busy={busy||!!taxAiProgress||!!categoryProgress||!!transferAiProgress}
    progress={taxAiProgress} start={()=>void runTaxAnalysis()} openEvent={id=>setModal({type:'event',id})}
    save={(path,body)=>action(async()=>{
     try { return await api(path,body); }

@@ -66,9 +66,11 @@ async function main() {
       categories:{spending:['Shopping'],income:[]}});
     const statementInput=JSON.stringify({preferred:'bank-csv',columns:[{id:0,label:'Booked',type:'date'},{id:1,label:'Amount',type:'number'}]});
     const taxInput=JSON.stringify({entries:[{id:0,evidence:'purchase_rebate'},{id:1,evidence:'promotion_reward'}]});
+    const transferInput=JSON.stringify({entries:[{id:0,evidence:'savings_label',count:2}]});
     assert.equal((await request('categories/ai','POST',{},categoryInput)).status,401);
     assert.equal((await request('statements/ai','POST',{},statementInput)).status,401);
     assert.equal((await request('reviews/ai','POST',{},taxInput)).status,401);
+    assert.equal((await request('transfers/ai','POST',{},transferInput)).status,401);
     const originalFetch=globalThis.fetch;
     const originalApiKey=process.env.OPENAI_API_KEY;
     try {
@@ -82,6 +84,12 @@ async function main() {
         const authorization=new Headers(options?.headers).get('Authorization');
         used.push(authorization??'');
         if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
+        if(body.text.format.name==='transfer_review'){
+          assert.equal(body.input,transferInput);
+          return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
+            {id:0,suggest:true},{id:12,suggest:true}
+          ]})}]}]});
+        }
         if(body.text.format.name==='tax_review'){
           assert.deepEqual(JSON.parse(body.input).entries,JSON.parse(taxInput).entries);
           return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({reviews:[
@@ -125,6 +133,9 @@ async function main() {
       const tax=await request('reviews/ai','POST',{...first,Authorization:'Bearer '+personalKey},taxInput);
       assert.equal(tax.status,200);
       assert.deepEqual(await tax.json(),[{id:0,treatment:'rebate'},{id:1,treatment:null}]);
+      const transfer=await request('transfers/ai','POST',{...first,Authorization:'Bearer '+personalKey},transferInput);
+      assert.equal(transfer.status,200);
+      assert.deepEqual(await transfer.json(),[{id:0,suggest:true}]);
     } finally {
       globalThis.fetch=originalFetch;
       if(originalApiKey===undefined)delete process.env.OPENAI_API_KEY;

@@ -13,6 +13,24 @@ export function categoryMatchText(value:string) {
  return value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 }
 
+export function bankStatementCategory(description:string) {
+ const purpose=categoryMatchText(description.split(' · ').at(-1)??'');
+ if(/^(?:pamata komplekta menesa maksa|kreditkartes ikmenesa maksa)\b/u.test(purpose))return 'Fees';
+ if(/^uzkratie procenti \d/u.test(purpose))return 'Interest paid';
+ if(/^aizdevuma pamatsumma \d/u.test(purpose))return 'Loan repayments';
+ return null;
+}
+
+export function bankPersonalCategoryHint(description:string) {
+ const parts=description.split(' · ');
+ if(parts.length!==2)return null;
+ const purpose=categoryMatchText(parts[1]);
+ if(/^(?:sushi|susi|alus|par edienu|par pusdienam)$/u.test(purpose))return {merchant:'shared meal payment',category:'Reimbursements'};
+ if(/^(?:parads|parada atmaksa|aizdevuma atmaksa)$/u.test(purpose))return {merchant:'personal debt repayment',category:'Debt repayments'};
+ return null;
+}
+export const maskedRevolutTopUp=/^revolut\*+(\d{4})\*/iu;
+
 export function merchantIdentity(description:string) {
  const party=description.split(' · ',1)[0].split(/\s+\d{2,}[\s\d]*$/u,1)[0];
  return categoryMatchText(party).slice(0,100).trimEnd();

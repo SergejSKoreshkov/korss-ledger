@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {requestStructuredOpenAi} from './category-ai';
 import {hash} from './parser';
 import {D} from './money';
-import type {reviewGroups} from './review-groups';
+import {isExplicitCardCashback,type reviewGroups} from './review-groups';
 import type {Event} from './types';
 
 type Group=ReturnType<typeof reviewGroups>[number];
@@ -11,7 +11,7 @@ export type TaxAiTreatment=z.infer<typeof treatment>;
 const treatmentEvidence={
  promotion_reward:{decision:'income',label:'Provider identifies these records as promotional or referral rewards.'},
  staking_reward:{decision:'income',label:'Provider identifies these records as staking rewards.'},
- purchase_rebate:{decision:'rebate',label:'Provider identifies these records as card purchase rebates.'}
+ purchase_rebate:{decision:'rebate',label:'Provider identifies these records as card cashback. Confirm they came from qualifying purchases before approving the purchase rebate.'}
 } as const;
 export const taxReviewSteps={
  purchase_link:'Find a purchase reference or reward-program statement that identifies what triggered the credit.',
@@ -51,7 +51,7 @@ export const taxAiResult=z.array(z.strictObject({id:z.number().int().min(0).max(
  treatment:treatment.nullable(),focus:focus.nullable().optional()})).max(16);
 
 export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
- id:string;evidence:Evidence;treatment:TaxAiTreatment|null;note:string;steps:readonly TaxAiFocus[];
+ id:string;evidence:Evidence;treatment:TaxAiTreatment|null;note:string;steps:readonly TaxAiFocus[];relatedIds?:string[];
 }{
  const source=group.source.toLowerCase();
  let direct:DirectEvidence|undefined;
@@ -59,6 +59,8 @@ export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
   if(group.kind==='REWARD'&&['campaign_reward','promotion_reward','referral_bonus'].includes(source))direct='promotion_reward';
   if(group.kind==='REWARD'&&source==='staking_reward')direct='staking_reward';
   if(group.kind==='CASHBACK'&&(source==='card_purchase_cashback'||
+    source==='referral_card_cashback'&&group.items.every(item=>isExplicitCardCashback(item.description)&&
+      D(byId.get(item.eventId)?.legs[0]?.quantity??0).gt(0))||
     source==='card_cashback'&&group.items.every(item=>/\bpurchase (?:cashback|rebate)\b/i.test(item.description)&&!/\breferral\b/i.test(item.description))))direct='purchase_rebate';
  }
  const ids=group.items.map(item=>item.eventId).sort();
@@ -67,6 +69,7 @@ export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
 
  let evidence:ReviewEvidence='other';
  let note=group.reason;
+ let relatedIds:string[]|undefined;
  if(group.kind==='CASHBACK'){
   evidence='ambiguous_cashback';
   note='The provider labels these credits as cashback. The imported label alone does not establish whether they came from purchases or a reward program.';
@@ -85,6 +88,7 @@ export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
     event.account===scope+':cdc-card'&&event.date<=latest&&event.warnings.some(warning=>warning.startsWith('Possible Rips purchase')):
     event.account===scope+':cdc'&&event.date>=earliest&&event.rawKind.includes('buyback')&&event.description==='Rips card buyback');
   evidence=candidates.length?'collectible_nearby_records':'collectible_missing_link';
+  relatedIds=candidates.map(event=>event.id).slice(0,20);
   note=`${candidates.length} possible ${sale?'earlier card purchases':'later buybacks'} in this statement scope. These are candidates for checking against a receipt or order ID.`;
  }else if(group.items.some(item=>item.warnings.some(warning=>warning.startsWith('Verify the date sale proceeds')))){
   evidence='settlement_date';
@@ -94,7 +98,7 @@ export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
   note='The receiving statement records the movement. Check the original acquisition record before entering a cost basis.';
  }
  const steps=reviewEvidence[evidence];
- return {id:hash(JSON.stringify([group.key,evidence,ids,note])),evidence,treatment:null,note,steps};
+ return {id:hash(JSON.stringify([group.key,evidence,ids,note])),evidence,treatment:null,note,steps,relatedIds};
 }
 
 export function sanitizeTaxAiResult(input:z.infer<typeof taxAiRequest>,result:unknown){

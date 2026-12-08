@@ -2,7 +2,7 @@ import {discover} from './catalog';
 import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
-import {categoryBasis,categorySuggestionKey,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
+import {bankPersonalCategoryHint,bankStatementCategory,categoryBasis,categorySuggestionKey,maskedRevolutTopUp,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {D, taxDate} from './money';
 import {monthlySpending} from './health';
 import {cashPrices, importedPrices} from './market-import';
@@ -10,6 +10,7 @@ import {holdingsAccount} from './holdings-import';
 import {applyTransferDecisions,linkTransfer,reconcileTransfers,transferIssues,type TransferDecisions} from './transfers';
 import {reviewGroups} from './review-groups';
 import {taxAiCase,type TaxAiSuggestion} from './tax-review-ai';
+import {applyTransferRules,groupTransferIssues,type TransferRule} from './transfer-review-rules';
 import {instrumentId, priceLookup, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
@@ -57,6 +58,8 @@ export type VaultWorkspace = {
   statementProfiles?:StatementProfile[];
   categorySuggestions?:Record<string,CategorySuggestion>;
   transferDecisions?:TransferDecisions;
+  transferRules?:Record<string,TransferRule>;
+  transferAiAccepted?:Record<string,boolean>;
   taxAiSuggestions?:Record<string,TaxAiSuggestion>;
   vidLinks?: Record<string, string>;
   accountValuations?: AccountValuation[];
@@ -535,12 +538,29 @@ export function state(workspace: VaultWorkspace, year: number) {
         batch.preview.accounts.flatMap(record=>typeof record?.account==='string'?[record.account.replace(/\s/g,'').toUpperCase()]:[]):[])
     ])
   ].filter(Boolean));
+  const sourceRows=transferSourceRows(workspace);
+  for(const event of events){
+    if(event.rawKind==='bank-swedbank'&&!reviewMap[event.id]?.kind&&event.legs.length===1&&D(event.legs[0].quantity).lt(0)&&bankStatementCategory(event.description)){
+      event.kind='EXPENSE';
+      reviewMap[event.id]={eventId:event.id,kind:'EXPENSE',note:'Provider fee or loan payment label',updatedAt:event.date};
+    }
+  }
   applyTransferDecisions(events,workspace.transferDecisions??{});
-  reconcileTransfers(events,transferSourceRows(workspace),ownedAccounts,reviewMap);
+  reconcileTransfers(events,sourceRows,ownedAccounts,reviewMap);
   const fundingSources=reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
+  const excludedTransfers=new Set([...bankInvestments.map(item=>item.event.id),
+    ...events.filter(event=>event.rawKind==='bank-swedbank'&&!!bankStatementCategory(event.description)).map(event=>event.id)]);
+  if(workspace.transferRules){
+    const tracked=new Set([...workspace.accounts.map(item=>item.account),...events.map(event=>event.account)]);
+    const availableRules=Object.fromEntries(Object.entries(workspace.transferRules).filter(([,rule])=>tracked.has(rule.target)));
+    applyTransferRules(events,sourceRows,availableRules,reviewMap,new Set([
+      ...excludedTransfers,...workspace.categories.map(item=>item.eventId),...workspace.transferDecisions?.dismissed??[]
+    ]));
+  }
   const transfers=transactionTransferRoutes(events);
-  const transferReview=transferIssues(events,transferSourceRows(workspace),workspace.transferDecisions??{},new Set(bankInvestments.map(item=>item.event.id)));
+  const transferReview=transferIssues(events,sourceRows,workspace.transferDecisions??{},excludedTransfers);
+  const transferReviewIds=new Set(transferReview.map(item=>item.eventId));
   for (const event of events) {
     if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
     const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
@@ -566,6 +586,9 @@ export function state(workspace: VaultWorkspace, year: number) {
     }
   }
   const accounts = [...workspace.accounts.filter(item=>!absorbed.has(item.account)), ...catalog.accounts.filter(key => !workspace.accounts.some(item => item.account === key)).map(defaultAccount)];
+  const transferGroups=groupTransferIssues(events,transferReview,year,accounts);
+  const transferAiReviewed=transferGroups.filter(group=>group.target&&group.evidence&&workspace.transferAiAccepted?.[group.id]===true);
+  const transferAiPending=transferGroups.filter(group=>group.target&&group.evidence&&workspace.transferAiAccepted?.[group.id]===undefined);
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
   const today=taxDate(new Date().toISOString());
   const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
@@ -681,7 +704,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   const incomeCategories=[...new Set([...defaultIncomeCategories,...(workspace.incomeCategories??[]),...names('income')])];
   const overrides=Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category]));
   const categoryChoices={spending:spendingCategories,income:incomeCategories};
-  const categoryCandidates:{merchant:string;direction:CategoryDirection}[]=[];
+  const categoryCandidates:{merchant:string;direction:CategoryDirection;localCategory?:string}[]=[];
+  const categoryRetryCandidates:typeof categoryCandidates=[];
   const categoryBases={spending:categoryBasis(spendingCategories),income:categoryBasis(incomeCategories)};
   const candidatesSeen=new Set<string>();
   const categoryHints:Record<string,string>={};
@@ -690,25 +714,28 @@ export function state(workspace: VaultWorkspace, year: number) {
   const pending=new Map<string,{eventId:string;direction:CategoryDirection;description:string;count:number;learnable:boolean;transferable:boolean}>();
   const aiReviewed=new Map<string,{direction:CategoryDirection;description:string;category:string;eventIds:string[];learnable:boolean;transferable:boolean;
     confidence:'high'|'low';proposed:boolean;suggestionKeys:string[]}>();
-  const sourceRows=transferSourceRows(workspace);
   for(const event of [...events].reverse()){
     const direction=budgetDirection(event);
     if(!direction)continue;
     const source=sourceRows.get(event.sourceIds[0]);
     const party=source?.data.CategoryMerchant||source?.data.Counterparty;
-    const merchant=safeMerchantHint(party||(source?.format==='cdc-card'?source.data['Transaction Description']:undefined))||
+    const local=direction==='income'&&source?.format.startsWith('bank-')?bankPersonalCategoryHint(source.data.Description):null;
+    const merchant=local?.merchant||safeMerchantHint(party||(source?.format==='cdc-card'?source.data['Transaction Description']:undefined))||
       (source?.format==='bank-swedbank'?swedbankCardMerchantHint(party,source.data.Description):null);
     const key=merchant?categorySuggestionKey(direction,merchant):null;
     const saved=key?workspace.categorySuggestions?.[key]:undefined;
-    if(merchant)categoryHints[event.id]=merchant;
+    if(merchant&&!local)categoryHints[event.id]=merchant;
     if(budgetCategory(event,overrides,rules))continue;
+    if(source?.format==='bank-swedbank'&&maskedRevolutTopUp.test(event.description)&&transferReviewIds.has(event.id))continue;
     const suggestion=saved?.category&&!saved.rejected&&(saved.proposed||categoryChoices[direction].includes(saved.category))?saved.category:null;
     const categoryYear=Number(taxDate(event.date).slice(0,4));
     // An unmatched merchant is asked again once the category list it was matched against has changed.
     const stale=!!saved&&!saved.category&&!saved.rejected&&saved.basis!==categoryBases[direction];
-    if(merchant&&key&&(!saved||stale)&&!candidatesSeen.has(key)){
+    if(merchant&&key&&!candidatesSeen.has(key)){
       candidatesSeen.add(key);
-      categoryCandidates.push({direction,merchant});
+      const entry={direction,merchant,...(local?{localCategory:local.category}:{})};
+      if(!saved||stale)categoryCandidates.push(entry);
+      else if(!saved.category&&!saved.rejected)categoryRetryCandidates.push(entry);
     }
     pendingYears.set(categoryYear,(pendingYears.get(categoryYear)??0)+1);
     const identity=reusableMerchant(event.description);
@@ -726,7 +753,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       continue;
     }
     if(categoryYear!==year)continue;
-    categoryReviewCoverage[merchant?(saved?'noSuggestion':'eligible'):'missingLabel']++;
+    categoryReviewCoverage[merchant?(!saved||stale?'eligible':'noSuggestion'):'missingLabel']++;
     const prior=pending.get(group);
     if(prior)prior.count++;
     else pending.set(group,{eventId:event.id,description:event.description,direction,count:1,
@@ -742,7 +769,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
-    categoryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
+    categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([
       taxAiReviewed.map(item=>item.id),taxAiEvidence.map(item=>[item.id,item.focus])
@@ -751,7 +778,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       ...rows.filter(row=>row.format==='market-prices').map(row=>row.data.Currency),
       ...events.map(event=>(event.execution??event.statementValuation)?.currency)
     ].filter((currency):currency is string=>!!currency&&currency!=='EUR'))],
-    transferReview,
+    transferReview,transferGroups,transferAiReviewed,transferAiPending,transferRules:workspace.transferRules??{},
     monthlySpending:monthlySpending(events,taxDate),
     pendingCategories:[...pending.values()],
     aiReviewedCategories,

@@ -35,27 +35,81 @@ export function transferChoice(value:string){
  return account?{account}:null;
 }
 
-export function TransferReview({data,busy,labelAccount,save,openEvent}:{data:Data;busy:boolean;labelAccount:(id:string)=>string;
- save:(path:string,body:unknown)=>Promise<boolean>;openEvent:(id:string)=>void}){
+export function TransferReview({data,busy,labelAccount,save,openEvent,analyze,progress}:{data:Data;busy:boolean;labelAccount:(id:string)=>string;
+ save:(path:string,body:unknown)=>Promise<boolean>;openEvent:(id:string)=>void;analyze:()=>void;progress:{done:number;total:number}|null}){
  const [limit,setLimit]=useState(10);
  const issues=data.transferReview.filter(issue=>issue.date.startsWith(String(data.year)));
  const elsewhere=data.transferReview.length-issues.length;
  const accounts=data.accounts.map(account=>account.account);
  const incomplete=issues.filter(issue=>issue.status==='incomplete').length;
+ const drafts=data.transferAiReviewed;
+ const draftIds=new Set(drafts.map(group=>group.id));
+ const groups=data.transferGroups.filter(group=>!draftIds.has(group.id));
+ const apply=(ids:string[])=>save('transfers/apply-ai?year='+data.year,{ids});
  return <section className="panel transfer-review" aria-labelledby="transfer-review-title">
   <div className="panel-title"><div><h2 id="transfer-review-title">Transfers to complete</h2>
    <p role="status">{incomplete} {incomplete===1?'transfer is':'transfers are'} missing a side · {issues.length-incomplete} possible {issues.length-incomplete===1?'pair':'pairs'} counted as spending and income
-    {elsewhere>0&&<> · {elsewhere} in other years</>}</p></div></div>
-  {issues.length===0?<p>Every transfer in {data.year} has a source and a destination.</p>:<ul className="transfer-review-list">
-   {issues.slice(0,limit).map(issue=><TransferRow key={issue.eventId} issue={issue} accounts={accounts} labelAccount={labelAccount} busy={busy} save={save} openEvent={openEvent} year={data.year}/>)}
-  </ul>}
-  {issues.length>limit&&<button type="button" onClick={()=>setLimit(limit+10)}>Show more</button>}
+    {elsewhere>0&&<> · {elsewhere} in other years</>}</p></div>
+   {(!!data.transferAiPending.length||progress)&&<button type="button" disabled={busy} onClick={analyze}>Analyze transfers with AI</button>}
+  </div>
+  {progress&&<p role="status">Analyzing transfer groups · {progress.done} of {progress.total}</p>}
+  {!!drafts.length&&<section aria-label="AI-reviewed transfers">
+   <div className="panel-title"><h3>AI-reviewed transfers</h3>
+    <button className="primary" type="button" disabled={busy} onClick={()=>void apply(drafts.map(group=>group.id))}>Approve all and remember</button></div>
+   <p>Approval saves the account pattern. Ledger links unique matching statement entries and records the account name when the other entry is missing.</p>
+   <ul className="transfer-review-list">{drafts.map(group=><li key={group.id} className="transfer-review-item">
+    <p><strong>{group.label}</strong> · {group.items.length} entries · {labelAccount(group.items[0].account)} {group.items[0].missing==='source'?'from':'to'} {labelAccount(group.target!)}</p>
+    <button type="button" disabled={busy} onClick={()=>void apply([group.id])}>Approve group and remember</button>
+    <button type="button" disabled={busy} onClick={()=>void save('transfers/reject-ai?year='+data.year,{id:group.id})}>Review manually</button>
+   </li>)}</ul>
+  </section>}
+  {!issues.length&&<p>No transfers to review in {data.year}.</p>}
+  <ul className="transfer-review-list">
+   {groups.slice(0,limit).map(group=>group.items.length===1?<TransferRow key={group.id} issue={group.items[0]}
+    accounts={accounts} labelAccount={labelAccount} busy={busy} save={save} openEvent={openEvent} year={data.year} group={group}/>:
+    <li key={group.id}><details className="review-group">
+     <summary><strong>{group.label}</strong> · {group.items.length} entries <small>{labelAccount(group.items[0].account)}</small></summary>
+     <GroupRule group={group} accounts={accounts} labelAccount={labelAccount} busy={busy} year={data.year} save={save}/>
+     <ul className="transfer-review-list"><TransferExamples group={group} accounts={accounts} labelAccount={labelAccount} busy={busy} save={save} openEvent={openEvent} year={data.year}/></ul>
+    </details></li>)}
+  </ul>
+  {groups.length>limit&&<button type="button" onClick={()=>setLimit(limit+10)}>Show more transfer groups</button>}
+  {!!Object.keys(data.transferRules).length&&<details className="review-group"><summary>Saved transfer rules</summary>
+   {Object.entries(data.transferRules).map(([id,rule])=><div key={id} className="toolbar">
+    <span>{rule.label} · {labelAccount(rule.account)} ↔ {labelAccount(rule.target)}</span>
+    <button type="button" disabled={busy} onClick={()=>void save('transfers/remove-rule?year='+data.year,{id})}>Remove rule</button>
+   </div>)}
+  </details>}
  </section>;
 }
 
-function TransferRow({issue,accounts,labelAccount,busy,save,openEvent,year}:{issue:TransferIssue;accounts:string[];labelAccount:(id:string)=>string;busy:boolean;
- save:(path:string,body:unknown)=>Promise<boolean>;openEvent:(id:string)=>void;year:number}){
- const [value,setValue]=useState(issue.candidates[0]?'peer:'+issue.candidates[0].eventId:'');
+type Group=Data['transferGroups'][number];
+type RowProps={accounts:string[];labelAccount:(id:string)=>string;busy:boolean;save:(path:string,body:unknown)=>Promise<boolean>;openEvent:(id:string)=>void;year:number};
+
+function GroupRule({group,accounts,labelAccount,busy,year,save}:Omit<RowProps,'openEvent'>&{group:Group}){
+ const [account,setAccount]=useState(group.target??'');
+ const [first]=group.items;
+ return <form className="transfer-review-editor" onSubmit={event=>{
+  event.preventDefault();
+  if(account)void save('transfers/remember?year='+year,{id:group.id,account});
+ }}>
+  <label>{first.missing==='source'?'Money came from':'Money went to'}<select required value={account} onChange={event=>setAccount(event.target.value)} disabled={busy}>
+   <option value="">Choose account</option>
+   {accounts.filter(id=>id!==first.account).map(id=><option key={id} value={id}>{labelAccount(id)}</option>)}
+  </select></label>
+  <button className="primary" disabled={busy||!account}>Confirm group and remember</button>
+ </form>;
+}
+
+function TransferExamples({group,...props}:RowProps&{group:Group}){
+ const [limit,setLimit]=useState(3);
+ return <>{group.items.slice(0,limit).map(issue=><TransferRow key={issue.eventId} issue={issue} {...props}/>)}
+  {group.items.length>limit&&<li><button type="button" onClick={()=>setLimit(limit+10)}>Show more entries</button></li>}</>;
+}
+
+function TransferRow({issue,accounts,labelAccount,busy,save,openEvent,year,group}:RowProps&{issue:TransferIssue;group?:Group}){
+ const [value,setValue]=useState('');
+ const [remember,setRemember]=useState(false);
  const choice=transferChoice(value);
  return <li className="transfer-review-item">
   <div className="transfer-review-summary">
@@ -66,9 +120,14 @@ function TransferRow({issue,accounts,labelAccount,busy,save,openEvent,year}:{iss
   <form className="transfer-review-editor" onSubmit={async event=>{
    event.preventDefault();
    if(!choice)return;
-   await save('peerId' in choice?'transfers/link?year='+year:'transfers/target?year='+year,{eventId:issue.eventId,...choice});
+   if(group&&remember&&'account' in choice){
+    await save('transfers/remember?year='+year,{id:group.id,account:choice.account});
+   }else await save('peerId' in choice?'transfers/link?year='+year:'transfers/target?year='+year,{eventId:issue.eventId,...choice});
   }}>
    <TransferSide issue={issue} accounts={accounts} labelAccount={labelAccount} value={value} onChange={setValue} busy={busy}/>
+   {group?.canRemember&&choice?.account&&accounts.includes(choice.account)&&<label>
+    <input type="checkbox" checked={remember} onChange={event=>setRemember(event.target.checked)} disabled={busy}/> Remember this pattern
+   </label>}
    <div className="category-review-actions">
     <button type="button" disabled={busy} onClick={()=>void save('transfers/dismiss?year='+year,{eventId:issue.eventId})}>Not a transfer</button>
     <button className="primary" disabled={busy||!choice}>Confirm transfer</button>
