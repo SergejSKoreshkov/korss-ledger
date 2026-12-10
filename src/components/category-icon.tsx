@@ -20,7 +20,23 @@ const icons = new Map<string,LucideIcon>([
   ['wine',Wine], ['work',BriefcaseBusiness]
 ]);
 
+const categoryColors: Record<string, string> = {
+  groceries:'teal', dining:'plum', transport:'blue', shopping:'violet',
+  auto:'blue', fuel:'blue', moto:'blue', travel:'blue', electronics:'blue',
+  health:'teal', sport:'teal', housing:'teal', utilities:'teal', household:'teal',
+  beauty:'plum', gifts:'plum', entertainment:'plum', wine:'plum',
+  subscriptions:'violet', collectibles:'violet', clothing:'violet', education:'violet'
+};
+const categoricalColors = ['teal','plum','blue','violet'];
+
+export function categoryColor(category: string) {
+  const name=category.trim().toLowerCase();
+  if (!name || name==='other' || name==='uncategorized') return undefined;
+  const index=[...name].reduce((hash,char)=>(hash*31+char.codePointAt(0)!)>>>0,0);
+  return Object.hasOwn(categoryColors,name)?categoryColors[name]:categoricalColors[index%categoricalColors.length];
+}
+
 export function CategoryIcon({category}:{category:string}){
   const Icon=icons.get(category.trim().toLowerCase())??Tag;
-  return <Icon className="category-icon" size={16} aria-hidden="true" focusable="false"/>;
+  return <Icon className="category-icon" data-category-color={categoryColor(category)} size={16} aria-hidden="true" focusable="false"/>;
 }

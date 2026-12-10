@@ -6,7 +6,7 @@ import {accountName} from '@/lib/catalog';
 import {taxDate} from '@/lib/money';
 import {investmentAccounts} from '@/lib/evolution';
 import type {state} from '@/lib/vault-workspace';
-import {CategoryIcon} from './category-icon';
+import {CategoryIcon,categoryColor} from './category-icon';
 
 type Data = ReturnType<typeof state>;
 const eur = new Intl.NumberFormat('en-IE', {style:'currency', currency:'EUR'});
@@ -125,6 +125,8 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
     const category=row.pendingCategory?'Uncategorized':row.category;
     categories.set(category,(categories.get(category)??0)+Number(row.amount));
   }
+  const categoryTotals=[...categories].sort((a,b)=>b[1]-a[1]);
+  const shares=categoryTotals.some(([,value])=>value<0)?[]:categoryTotals.filter(([,value])=>value>0);
   const activity = [...rows.map(row=>({...row,kind:'Expense'})),...income.map(row=>({...row,kind:'Income'}))]
     .sort((a,b)=>b.date.localeCompare(a.date)||String(events.get(b.eventId)?.date).localeCompare(String(events.get(a.eventId)?.date)));
   const today = taxDate(new Date().toISOString());
@@ -151,7 +153,7 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
           const event=events.get(row.eventId);
           return <li key={row.eventId}>
             <button type="button" className="activity-details" onClick={()=>openEvent(row.eventId)}>
-              <span className="activity-icon"><CategoryIcon category={row.category}/></span>
+              <span className="activity-icon" data-category-color={categoryColor(row.pendingCategory?'Uncategorized':row.category)}><CategoryIcon category={row.pendingCategory?'Uncategorized':row.category}/></span>
               <span><strong>{row.description}</strong><small>{row.date===today?'Today':dateLabel.format(new Date(row.date+'T00:00:00Z'))}{event?' · '+displayAccount(data,event.account):''}</small></span>
               <strong>{row.missingFx?'FX needed':eur.format(Number(row.amount)*(row.kind==='Expense'?-1:1))}</strong>
             </button>
@@ -168,7 +170,10 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
       <section className="panel">
         <h2>Spending by category</h2>
         {!categories.size&&<p>Categories appear after you record or import spending.</p>}
-        <ul className="category-summary">{[...categories].sort((a,b)=>b[1]-a[1]).map(([category,value])=><li key={category}><span><CategoryIcon category={category}/>{category}</span><strong>{eur.format(value)}</strong></li>)}</ul>
+        {!!shares.length&&<div className="spending-category-chart" aria-hidden="true" style={{columnGap:`min(3px, ${50/shares.length}%)`}}>
+          {shares.map(([category,value])=><span key={category} data-category-color={categoryColor(category)} style={{flexGrow:value}}/>)}
+        </div>}
+        <ul className="category-summary">{categoryTotals.map(([category,value])=><li key={category}><span><CategoryIcon category={category}/>{category}</span><strong>{eur.format(value)}</strong></li>)}</ul>
       </section>
     </div>
   </>;

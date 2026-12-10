@@ -18,7 +18,8 @@ const newGroup=(name='')=>({id:crypto.randomUUID(),name});
 const money=(value:string|number|null)=>value===null?'FX needed':new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(Number(value));
 const monthName=(month:number,style:'short'|'long'='short')=>new Intl.DateTimeFormat('en',{month:style,timeZone:'UTC'}).format(new Date(Date.UTC(2020,month-1,1)));
 const displayAccount=(id:string,data:Data)=>data.accounts.find(item=>item.account===id)?.displayName||accountName(id);
-const palette=['#148174','#9762bb','#3978ac','#be781e','#be5677','#5268b6','#60762f','#8b6241'];
+const palette=['var(--data-teal)','var(--data-violet)','var(--data-blue)','var(--data-plum)',
+ 'var(--data-ocean)','var(--data-berry)','var(--data-denim)'];
 
 export function CustomViews({data,vault,openEvent,reload}:Props){
  const [active,setActive]=useState('');
@@ -183,7 +184,7 @@ function ViewReport({view,data,rows,history,busy,change,openEvent,analyze}:{view
    <h3>Group breakdown</h3>
    <div className="cv-table"><table><thead><tr><th>Group</th>{view.direction!=='income'&&<th>Net spending</th>}{view.direction!=='spending'&&<th>Income</th>}<th>Transactions</th></tr></thead>
     <tbody>{report.groups.map((item,index)=><tr key={item.id}><th scope="row"><button type="button" className="table-link" onClick={()=>{setFilter(item.id);clearPage();scrollToTransactions();}}>
-     <i className="cv-dot" style={{background:item.id?palette[index%palette.length]:'#78858c'}}/>{item.name}</button></th>
+     <i className="cv-dot" style={{background:item.id?palette[index%palette.length]:'var(--muted)'}}/>{item.name}</button></th>
      {view.direction!=='income'&&<td>{money(item.spending)}</td>}{view.direction!=='spending'&&<td>{money(item.income)}</td>}<td>{item.count}</td></tr>)}</tbody>
    </table></div>
   </section>
@@ -193,7 +194,7 @@ function ViewReport({view,data,rows,history,busy,change,openEvent,analyze}:{view
     const groups=report.groups.map((group,index)=>({group,index,amount:item.groups[group.id]?.[metric]??'0'})).filter(item=>Number(item.amount)!==0);
     return <details key={item.month}><summary>
      <span>{monthName(item.month)}</span><span className="cv-bars" aria-hidden="true">{groups.map(({group,index,amount})=><i key={group.id}
-      style={{width:Math.abs(Number(amount))/max*100+'%',background:group.id?palette[index%palette.length]:'#78858c',opacity:Number(amount)<0?.46:1}}/>)}</span>
+      style={{width:Math.abs(Number(amount))/max*100+'%',background:group.id?palette[index%palette.length]:'var(--muted)',opacity:Number(amount)<0?.46:1}}/>)}</span>
      <strong>{money(groups.reduce((sum,item)=>sum.plus(item.amount),D(0)).toFixed(2))}</strong></summary>
      <ul>{groups.length?groups.map(({group,amount})=><li key={group.id}>{group.name} <strong>{money(amount)}</strong></li>):<li>No activity</li>}</ul>
     </details>;

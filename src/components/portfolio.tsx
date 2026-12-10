@@ -67,7 +67,8 @@ export function Portfolio({data,lookup,account,setAccount,edit,openEvent}:Props)
   </section>;
 }
 
-const sliceColors=['#16877a','#426bb3','#8860a8','#bd6e40','#517d48','#b14b74','#9d8028','#8a99a3'];
+const sliceColors=['var(--data-teal)','var(--data-blue)','var(--data-plum)','var(--data-violet)',
+ 'var(--data-ocean)','var(--data-berry)','var(--data-denim)','var(--muted)'];
 const assetClasses:Record<string,string>={stock:'Stocks',fund:'Funds',bond:'Bonds',metal:'Metals',crypto:'Crypto',cash:'Cash'};
 
 function piePoint(percent:number){

@@ -140,7 +140,7 @@ export function Accounts({data,save,openImports,compare,busy}:{data:Data;save:Sa
             event.preventDefault();
             void save('account/display',{account:item.account,...Object.fromEntries(new FormData(event.currentTarget))});
           }}><label>Account name<input autoFocus name="displayName" defaultValue={name} maxLength={Math.max(80,name.length)} required/></label>
-            <label>Color<input name="color" type="color" defaultValue={profile?.color||tint(item.account)}/></label>
+            <label>Color<input name="color" type="color" defaultValue={profile?.color||tint(item.account,true)}/></label>
             <div><button className="primary" disabled={busy}>Save account details</button></div>
           </form>
           <details><summary>Manual cash balance</summary><CashBalanceForm data={data} account={item.account} save={save}/></details>

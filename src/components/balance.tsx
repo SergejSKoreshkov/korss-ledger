@@ -8,10 +8,16 @@ import {chartPosition} from './chart-interaction';
 import {taxDate} from '@/lib/money';
 type Data=Awaited<ReturnType<typeof state>>;
 export const euro=(n:number)=>n.toLocaleString('en-IE',{style:'currency',currency:'EUR'});
-const hues=['#309bd9','#cb3988','#b38b19','#8262bf','#52a77c'];
-export function tint(key:string){
-  const known:Record<string,string>={revolut:hues[0],cdc:hues[1],'cdc-card':hues[4]};
-  return known[key.split(':').at(-1)!]||hues[[...key].reduce((n,c)=>n+c.charCodeAt(0),0)%hues.length];
+const accountColors=[
+  ['blue','#4a73d2'],['plum','#9c5088'],['ocean','#3c738e'],['violet','#8655b4'],['teal','#277d83']
+] as const;
+const providerColors=new Map([['revolut',0],['cdc',1],['cdc-card',4]]);
+
+export function tint(key:string, colorPicker=false){
+  const index=providerColors.get(key.split(':').at(-1)!)??
+    [...key].reduce((sum,char)=>sum+char.charCodeAt(0),0)%accountColors.length;
+  const [name,hex]=accountColors[index];
+  return colorPicker?hex:`var(--data-${name})`;
 }
 export default function Balance({data,navigate,openEvent,entry,editBalance,detailOnly=false}:{detailOnly?:boolean;data:Data;navigate:(s:string)=>void;openEvent:(id:string)=>void;entry:(s:string,account:string,category?:string)=>void;editBalance:(account:string)=>void}){
   const days=data.events.map(e=>taxDate(e.date));
@@ -104,7 +110,7 @@ export default function Balance({data,navigate,openEvent,entry,editBalance,detai
     <svg viewBox="0 0 400 62" preserveAspectRatio="none" className="flow-line inspect-chart" role="img" aria-label="Cumulative recorded net cash flow this month"
       onPointerMove={event=>{if(event.pointerType==='mouse')hoverDay(chartDay(chartPosition(event)));}}
       onPointerLeave={()=>hoverDay(null)} onPointerDown={event=>pinDay(chartDay(chartPosition(event)))}>
-      <polyline points={points} fill="none" stroke="#8a6cbc" strokeWidth="2" strokeLinejoin="round"/>
+      <polyline points={points} fill="none" stroke="var(--plot-value)" strokeWidth="2" strokeLinejoin="round"/>
       {previewDay!==null&&<line x1={4+(previewDay+1)*392/flows.length} x2={4+(previewDay+1)*392/flows.length} y1="4" y2="56" stroke="var(--muted)" strokeDasharray="3 4"/>}
     </svg>
     <small>Cumulative net cash flow · {period}</small>
@@ -138,8 +144,8 @@ export default function Balance({data,navigate,openEvent,entry,editBalance,detai
         aria-label={dayLabel(i)+' · Income '+euro(d.income)+' · Spending '+euro(d.spend)}
         className={previewDay===i?'chart-day-active':undefined}
         onPointerEnter={event=>{if(event.pointerType==='mouse')hoverDay(i);}} onClick={()=>pinDay(i)}>
-        <i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'#38a0d4'}}/>
-        <b style={{height:Math.max(0,d.spend)/peak*38,background:'#c45c94'}}/>
+        <i style={{height:Math.max(0,d.income,-d.spend)/peak*38,background:'var(--data-teal)'}}/>
+        <b style={{height:Math.max(0,d.spend)/peak*38,background:'var(--data-plum)'}}/>
       </button>)}
     </div>
     <div className="chart-controls">
