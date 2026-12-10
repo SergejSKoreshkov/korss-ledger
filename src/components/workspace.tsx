@@ -2,6 +2,8 @@
 import {useEffect,useState,useMemo,useRef, type MouseEvent, type ReactNode} from 'react';
 import {LayoutDashboard,Wallet,ArrowLeftRight,ReceiptText,Landmark,Upload,Settings,Search,Plus,Download,RefreshCw,Check,AlertCircle,X,ChevronRight,LogOut,FileText,Coins,MoreHorizontal,ChartNoAxesCombined} from 'lucide-react';
 import Balance from './balance';
+import {CustomViews} from './custom-views';
+import {analyzeCustomView} from '@/lib/custom-views-client';
 import {OverviewHome,ReportsHome,SpendingHome} from './workspace-home';
 import {taxDate} from '@/lib/money';
 import {accountName} from '@/lib/catalog';
@@ -50,7 +52,7 @@ const descriptions:Record<string,string> = {
  accounts:'Balances, statements and account settings.',
  assets:'Market value, contributions and holding activity.',
  transactions:'Search transactions and inspect their source records.',
- reports:'Download spending, cash flow, portfolio and tax reports.',
+ reports:'Compare spending and income or download ledger reports.',
  taxes:'Review your figures and prepare Latvian tax exports.',
  imports:'Upload statements, review what was found and confirm.',
  review:'Resolve incomplete records and document your decisions.'
@@ -154,6 +156,15 @@ export default function Workspace({vault}:{vault:ClientVault}){
   const [fx]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{})]);
   const receipt=await vault.read(workspace=>importOutcome(workspace,ids,dataYear));
   setImportReceipt(receipt);
+  const automatic=await vault.read(workspace=>workspace.categoryAiEnabled?(workspace.customViews??[]).filter(view=>view.autoAi).map(view=>view.id):[]);
+  if(automatic.length)void (async()=>{
+   let failed=false;
+   for(const id of automatic){
+    try{await analyzeCustomView(vault,id,dataYear,ids);}catch{failed=true;}
+   }
+   await load();
+   if(failed)setError('Some custom view suggestions could not be generated. Try Analyze in Reports.');
+  })().catch(()=>setError('Custom view suggestions could not be refreshed.'));
   return {...result,fxUnavailable:fx.status==='rejected'};
  }
  async function showRulePreview(route:string,input:unknown){
@@ -352,7 +363,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    </>}
    {tab==='expenses'&&<SpendingHome data={data} period={period} setPeriod={setPeriod} account={spendingAccount} setAccount={setSpendingAccount} openEvent={openEvent} entry={entry}
     changeCategory={(eventId,category)=>void confirmCategory({eventId,category,learn:true})}/>}
-   {tab==='reports'&&<ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/>}
+   {tab==='reports'&&<><CustomViews data={data} vault={vault} openEvent={openEvent} reload={load}/><ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/></>}
  {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} compare={()=>void showComparison()} save={(path,body)=>action(()=>api(path,body))}/>}
  {tab==='assets'&&<><div className="toolbar"><button type="button" disabled={busy} onClick={()=>void showComparison(portfolioAccount)}>Compare account values</button></div>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
  {tab==='transactions'&&<>

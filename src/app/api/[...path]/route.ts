@@ -1,3 +1,4 @@
+import {customViewAiInput,suggestCustomView} from '@/lib/custom-views-ai';
 import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
 import {marketRequest} from '@/lib/market-feeds';
@@ -107,7 +108,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         catch{return {points:[],unavailable:true};}
       })));
     }
-    if((path==='categories/ai'||path==='statements/ai'||path==='reviews/ai'||path==='transfers/ai')&&request.method==='POST'){
+    if((path==='categories/ai'||path==='statements/ai'||path==='reviews/ai'||path==='transfers/ai'||path==='views/ai')&&request.method==='POST'){
       const owner=await accountFor(request);
       if(!owner||request.headers.get('X-Ledger-Account')!==owner)return json({error:'Sign in to continue.'},401);
       if(!await takeRateLimits([{key:'service:'+owner,max:120,seconds:60}]))return tooMany();
@@ -122,6 +123,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const ai=path==='statements/ai'?{input:statementAiInput.parse(payload),kind:'statement' as const}:
         path==='transfers/ai'?{input:transferAiInput.parse(payload),kind:'transfer' as const}:
         path==='reviews/ai'?{input:taxAiRequest.parse(payload),kind:'tax' as const}:
+        path==='views/ai'?{input:customViewAiInput.parse(payload),kind:'view' as const}:
         {input:categoryAiRequest.parse(payload),kind:'category' as const};
       if(!await takeCategoryAiQuota(owner,!!personal))return json({error:'The daily AI matching limit has been reached. Local category matching is available.'},429);
       try{
@@ -129,12 +131,14 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         if(ai.kind==='statement')return json(await suggestStatementProfile(ai.input,key,model));
         if(ai.kind==='tax')return json(await suggestTaxReviews(ai.input,key,model));
         if(ai.kind==='transfer')return json(await suggestTransferGroups(ai.input,key,model));
+        if(ai.kind==='view')return json(await suggestCustomView(ai.input,key,model));
         return json(await requestCategorySuggestions(ai.input,key,model));
       }catch(error){
         if(error instanceof OpenAiKeyRejected&&personal)return json({error:'OpenAI rejected your API key. Replace it in Categories and rules.'},422);
         return json({error:ai.kind==='statement'?'Cloud AI could not suggest mappings. You can map the columns manually.':
           ai.kind==='tax'?'Cloud AI did not return tax review suggestions. Your reviews are still available.':
           ai.kind==='transfer'?'Cloud AI did not return transfer suggestions. Transfer groups are still available.':
+          ai.kind==='view'?'Cloud AI could not suggest custom groups. Manual grouping is available.':
           'Cloud AI did not return category matches. Local category matching is available.'},502);
       }
     }

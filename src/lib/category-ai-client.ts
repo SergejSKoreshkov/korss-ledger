@@ -5,7 +5,7 @@ import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 import type {z} from 'zod';
 
-export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai'|'transfers/ai',input:unknown,key?:string) {
+export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai'|'transfers/ai'|'views/ai',input:unknown,key?:string) {
  const response=await fetch('/api/'+path,{
   method:'POST',headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
   body:JSON.stringify(input),signal:AbortSignal.timeout(20000)

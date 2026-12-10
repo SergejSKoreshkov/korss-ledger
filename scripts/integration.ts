@@ -71,6 +71,9 @@ async function main() {
     assert.equal((await request('statements/ai','POST',{},statementInput)).status,401);
     assert.equal((await request('reviews/ai','POST',{},taxInput)).status,401);
     assert.equal((await request('transfers/ai','POST',{},transferInput)).status,401);
+    const viewInput=JSON.stringify({purpose:'match',view:'Car costs',groups:['Volvo','BMW'],
+      entries:[{merchant:'volvo service',category:'Auto',direction:'spending'}]});
+    assert.equal((await request('views/ai','POST',{},viewInput)).status,401);
     const originalFetch=globalThis.fetch;
     const originalApiKey=process.env.OPENAI_API_KEY;
     try {
@@ -84,6 +87,12 @@ async function main() {
         const authorization=new Headers(options?.headers).get('Authorization');
         used.push(authorization??'');
         if(authorization==='Bearer sk-fixture_only_rejected_key')return new Response(null,{status:401});
+        if(body.text.format.name==='custom_view_matches'){
+          assert.equal(body.input,viewInput);
+          return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
+            {entry:0,group:0,reason:'Merchant names Volvo.'},{entry:0,group:1,reason:'Duplicate'},{entry:12,group:0,reason:'Out of range'}
+          ]})}]}]});
+        }
         if(body.text.format.name==='transfer_review'){
           assert.equal(body.input,transferInput);
           return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({matches:[
@@ -117,6 +126,9 @@ async function main() {
       const personal=await request('categories/ai','POST',{...first,Authorization:'Bearer '+personalKey},categoryInput);
       assert.equal(personal.status,200);
       assert(!JSON.stringify(await personal.json()).includes(personalKey));
+      const custom=await request('views/ai','POST',{...first,Authorization:'Bearer '+personalKey},viewInput);
+      assert.equal(custom.status,200);
+      assert.deepEqual(await custom.json(),{matches:[{entry:0,group:0,reason:'Merchant names Volvo.'}]});
       process.env.OPENAI_API_KEY='fixture-only';
       const mapping=await request('statements/ai','POST',first,statementInput);
       assert.equal(mapping.status,200);
@@ -127,7 +139,8 @@ async function main() {
         assert.equal((await result.json())[0].category,'Shopping');
       }
       assert.equal(used[1],'Bearer '+personalKey);
-      assert(used.slice(2).every(header=>header==='Bearer fixture-only'));
+      assert.equal(used[2],'Bearer '+personalKey);
+      assert(used.slice(3).every(header=>header==='Bearer fixture-only'));
       assert.equal((await request('categories/ai','POST',first,categoryInput)).status,429);
       assert.equal((await request('categories/ai','POST',{...first,Authorization:'Bearer '+personalKey},categoryInput)).status,200);
       const tax=await request('reviews/ai','POST',{...first,Authorization:'Bearer '+personalKey},taxInput);

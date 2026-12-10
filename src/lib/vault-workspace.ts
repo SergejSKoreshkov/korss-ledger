@@ -1,3 +1,4 @@
+import type {CustomView} from './custom-views';
 import {discover} from './catalog';
 import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-routes';
 import {identifyRows} from './duplicates';
@@ -57,6 +58,7 @@ export type VaultWorkspace = {
   categoryAiEnabled?:boolean;
   categoryOpenAiKey?:string;
   statementProfiles?:StatementProfile[];
+  customViews?:CustomView[];
   categorySuggestions?:Record<string,CategorySuggestion>;
   transferDecisions?:TransferDecisions;
   transferRules?:Record<string,TransferRule>;
@@ -758,7 +760,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
-    statementProfiles:workspace.statementProfiles??[],
+    statementProfiles:workspace.statementProfiles??[],customViews:workspace.customViews??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([
       taxAiReviewed.map(item=>item.id),taxAiEvidence.map(item=>[item.id,item.focus])
     ])),
