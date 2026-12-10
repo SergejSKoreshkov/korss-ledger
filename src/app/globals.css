@@ -466,17 +466,27 @@ body {font-variant-numeric: tabular-nums;}
 .chart-method {border-top:1px solid var(--border);margin-top:12px;padding-top:10px;}
 .chart-method p {color:var(--muted);font-size:13px;}
 
+.overview-cashflow {
+  --cashflow-income: #305bc7;
+  --cashflow-spending: #a0502d;
+}
+.app-shell[data-theme=dark] .overview-cashflow {
+  --cashflow-income: #9ab6ff;
+  --cashflow-spending: #f1a175;
+}
 .overview-cashflow .cashflow-totals {display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap;margin-bottom:12px;color:var(--muted);}
 .cashflow-totals>span {display:flex;align-items:center;gap:6px;}
 .cashflow-totals strong {color:var(--ink);}
 .cashflow-bars {display:grid;gap:3px;min-width:0;background:repeating-linear-gradient(to top,transparent 0,transparent calc(25% - 1px),var(--border) calc(25% - 1px),var(--border) 25%);}
-.cashflow-bars button {display:grid;gap:4px;grid-template-rows:minmax(0,1fr) 18px;border:0;padding:0;height:145px;background:transparent!important;min-width:0;border-radius:4px;}
-.cashflow-bars button:is(:hover,.active) {box-shadow:inset 0 0 0 1px var(--border);}
+.cashflow-bars button {display:grid;gap:4px;grid-template-rows:minmax(0,1fr) 18px;border:0;padding:0;height:145px;background:transparent;min-width:0;border-radius:4px;}
+.cashflow-bars button:hover {background:var(--hover-surface);}
+.cashflow-bars button.active {background:var(--selection);box-shadow:inset 0 0 0 1px var(--focus-ring);}
 .cashflow-bar-pair {height:100%;width:100%;display:flex;align-items:end;justify-content:center;gap:2px;}
 .cashflow-bars i {width:40%;max-width:22px;border-radius:3px 3px 0 0;}
-.cash-in {background:var(--data-teal);}
-.cash-out {background:var(--data-plum);}
+.overview-cashflow .cash-in {background:var(--cashflow-income);}
+.overview-cashflow .cash-out {background:var(--cashflow-spending);}
 .cashflow-totals i {width:9px;height:9px;border-radius:2px;}
+.cashflow-totals .cash-in {border-radius:50%;}
 .cashflow-bars small {color:var(--muted);font-size:10px;line-height:14px;}
 .cashflow-footer {margin-top:12px;}
 @media(max-width:700px) {
