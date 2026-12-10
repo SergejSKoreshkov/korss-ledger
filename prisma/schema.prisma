@@ -5,122 +5,6 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
-model ImportBatch {
-  id          String   @id @default(cuid())
-  filename    String
-  sha256      String
-  scope       String   @default("main")
-  format      String
-  status      String   @default("preview")
-  rowCount    Int
-  raw         Bytes
-  preview     Json
-  createdAt   DateTime @default(now())
-  committedAt DateTime?
-  rows        RawRow[]
-  @@unique([sha256, scope, format])
-}
-model RawRow {
-  id          String @id @default(cuid())
-  overlapKey String? @unique
-  fingerprint String @unique
-  batchId     String
-  batch       ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  scope       String
-  format      String
-  line        Int
-  data        Json
-}
-model Review {
-  eventId     String @id
-  kind        String?
-  basisEur    Decimal? @db.Decimal(38, 18)
-  receivedAt  String?
-  treatment   String?
-  note        String
-  updatedAt   DateTime @updatedAt
-}
-model CategoryRule {
-  id          String @id @default(cuid())
-  contains    String @unique
-  category    String
-}
-model ExpenseCategory {
-  eventId     String @id
-  category    String
-}
-model AccountSetting {
-  displayName String?
-  color String?
-  account     String @id
-  regime      String @default("ordinary")
-  effectiveOn String?
-  evidence    String?
-  openingContributionEur Decimal? @db.Decimal(38, 18)
-}
-model AssetSetting {
-  key         String @id
-  name        String?
-  provider    String @default("manual")
-  providerId  String?
-  manualPrice Decimal? @db.Decimal(38, 18)
-  priceDate   String?
-}
-model Quote {
-  assetKey    String @id
-  priceEur    Decimal @db.Decimal(38, 18)
-  provider    String
-  asOf        DateTime
-  fetchedAt   DateTime @default(now())
-}
-model FxRate {
-  date        String
-  currency    String
-  unitsPerEur Decimal @db.Decimal(38, 18)
-  source      String
-  verified    Boolean @default(false)
-  @@id([date, currency])
-}
-model AppSetting {
-  id          String @id @default("main")
-  personalCode String @default("")
-  name        String @default("")
-  email       String @default("")
-  phone       String @default("")
-  costMethod  String @default("FIFO")
-  costMethodSince Int @default(2020)
-}
-model AuditLog {
-  id          String @id @default(cuid())
-  action      String
-  detail      Json
-  createdAt   DateTime @default(now())
-}
-model ManualEntry {
-  id String @id @default(cuid())
-  event Json
-  createdAt DateTime @default(now())
-}
-
-model RowIdentity {
-  key String @id
-  fingerprint String @unique
-}
-
-model PriceObservation {
-  instrument String
-  day String
-  priceEur Decimal @db.Decimal(38,18)
-  source String
-  @@id([instrument, day])
-}
-
-model PriceJob {
-  instrument String @id
-  attemptedAt DateTime
-  error String?
-}
-
 model VaultAccount {
   publicKey  String         @id
   ciphertext Bytes?
@@ -204,4 +88,5 @@ model McpJob {
   claimed Boolean @default(false)
   expires DateTime
   @@index([linkId,claimed,expires])
+  @@index([expires])
 }

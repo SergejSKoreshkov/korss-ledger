@@ -233,7 +233,8 @@ test('one AI transfer approval remembers the Krājrīks route and links a later 
  assert.equal(after.income.total,'0.00');
  assert.equal(after.events.find(event=>event.account===bankAccountKey('main',main)&&event.gross==='100')?.transfer?.peerId?.length,64);
  assert.equal(after.events.find(event=>event.gross==='70')?.transfer?.account,target);
- assert.equal(after.transferGroups.length,0);
+ assert.equal(after.transferGroups.length,1);
+ assert.equal(after.transferGroups[0].items[0].amount,'70');
  await api('transfers/remove-rule?year=2026',{id:draft.key});
  assert.equal(state(workspace,2026).events.find(event=>event.gross==='70')?.transfer,undefined);
 });
@@ -995,4 +996,75 @@ test('one manual tax decision applies to all Rips buybacks and retains record-sp
  assert.equal(workspace.reviews.find(item=>item.eventId===first)?.basisEur,'3');
  assert.equal(state(workspace,2026).groups[0].source,'crypto_deposit');
  assert.equal(workspace.history.filter(item=>item.action==='review.group').length,1);
+});
+
+test('CSV and CAMT exports deduplicate by bank reference and keep one account across labels',()=>{
+ const {workspace}=fixture();
+ const iban='LV00TEST0000000000001';
+ const commit=(filename:string,text:string,scope:string)=>{
+  const preview=previewImport(workspace,filename,bytes(text),scope,[]);
+  commitImport(workspace,[preview.id]);
+  return preview;
+ };
+ commit('bank.csv',`Date,Account,Description,Amount,Currency,Reference\n2026-03-01,${iban},Coffee,-5,EUR,REF-4821\n`,'first');
+ const camt=`<Document><BkToCstmrStmt><Stmt><Acct><Id><IBAN>${iban}</IBAN></Id></Acct><Ntry><Amt Ccy="EUR">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-03-01</Dt></BookgDt><AcctSvcrRef>REF-4821</AcctSvcrRef><AddtlNtryInf>CARD PAYMENT</AddtlNtryInf></Ntry></Stmt></BkToCstmrStmt></Document>`;
+ assert.equal(commit('bank.xml',camt,'other').preview.duplicates,1);
+ assert.equal(state(workspace,2026).expenses.total,'5.00');
+});
+
+test('rejects a second copy of the same brokerage file across upload labels',()=>{
+ const {workspace,add}=fixture();
+ const file='Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-03-01,AAPL,BUY - MARKET,2,100,200,EUR,1\n';
+ const first=add('broker.csv',file);
+ const same=previewImport(workspace,'renamed.csv',bytes(file),'broker-two',[]);
+ assert.equal(same.id,first.id);
+ assert.equal(same.duplicate,true);
+ assert.equal(state(workspace,2026).holdings.find(item=>item.key==='stock:AAPL')?.quantity,'2');
+});
+
+test('confirmed transfer targets match delayed statement receipts and replace imported manual legs',async()=>{
+ const {workspace,add,api}=fixture();
+ const from='LV00TEST0000000000001',to='LV00TEST0000000000002';
+ const header='Date,Account,Description,Amount,Currency,Kind,Reference\n';
+ add('bank.csv',header+`2026-03-01,${from},Opening income,1000,EUR,income,9001\n2026-03-02,${from},Move to savings,-100,EUR,transfer,9002\n`);
+ add('savings.csv',header+`2026-03-03,${to},Received,100,EUR,income,9003\n`);
+ const out=state(workspace,2026).events.find(event=>event.description==='Move to savings')!;
+ const savings=bankAccountKey('main',to);
+ await api('transfers/target',{eventId:out.id,account:savings});
+ await api('daily',{date:'2026-03-02',account:out.account,destination:savings,kind:'INTERNAL',amount:'100',description:'Already imported transfer'});
+ const data=state(workspace,2026);
+ assert.equal(data.income.total,'1000.00');
+ assert.equal(data.expenses.total,'0.00');
+ assert.equal(data.events.find(event=>event.id===out.id)?.transfer?.account,savings);
+ assert.equal(data.holdings.find(item=>item.account===out.account)?.quantity,'900');
+ assert.equal(data.holdings.find(item=>item.account===savings)?.quantity,'100');
+});
+
+test('unmatched funding is visible and a holdings snapshot can reconcile against one account',async()=>{
+ const {workspace,add,api}=fixture();
+ add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-03-01,,CASH TOP-UP,,,100,EUR,1\n2026-03-02,AAPL,BUY - MARKET,2,50,100,EUR,1\n');
+ add('positions.csv','Snapshot Date,Account,Asset Class,Instrument,Name,Quantity,Unit Price,Currency\n2026-03-03,Broker,stock,AAPL,Apple,2,55,EUR\n');
+ const before=state(workspace,2026);
+ assert.equal(before.transferReview.filter(item=>item.missing==='source').length,1);
+ await api('holdings/link',{account:before.snapshotAccounts[0].account,target:'main:revolut'});
+ const after=state(workspace,2026);
+ assert.deepEqual(after.holdings.filter(item=>item.key==='stock:AAPL').map(item=>[item.account,item.quantity,item.value]),[['main:revolut','2','110.00']]);
+});
+
+test('encrypted workspace format restores source rows and deduplicates category names', async()=>{
+ const {persistWorkspace,hydrateWorkspace}=await import('../src/lib/vault-format');
+ const {workspace,add,api}=fixture();
+ add('bank.csv','Date,Description,Amount,Currency,Reference\n2026-03-01,Synthetic card shop,-5,EUR,AB001\n');
+ const original=state(workspace,2026);
+ workspace.spendingCategories=['Custom','custom'];
+ const id=original.expenses.rows[0].eventId;
+ await api('category',{eventId:id,category:'custom'});
+ const payload=persistWorkspace(workspace);
+ assert.equal('rows' in payload,false);
+ assert.equal(payload.categoryEntities.filter(item=>item.name.toLowerCase()==='custom').length,1);
+ assert.equal('category' in payload.categories[0],false);
+ const restored=state(hydrateWorkspace(JSON.parse(JSON.stringify(payload))),2026);
+ assert.equal(restored.expenses.rows[0].eventId,id);
+ assert.equal(restored.expenses.rows[0].category,'Custom');
+ assert.equal(restored.expenses.total,'5.00');
 });

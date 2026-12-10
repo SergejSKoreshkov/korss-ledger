@@ -1,3 +1,4 @@
+import {fxLookup} from './fx';
 import {D} from './money';
 import type {FxValue, Row, SourceRow} from './types';
 import type {PricePoint} from './price-history';
@@ -39,14 +40,13 @@ export function marketCsv(columns:string[][], filename:string):Row[]|null {
   return [...observations.values()];
 }
 
-export function importedPrices(rows:SourceRow[], rates:FxValue[], marketFx?:(key:string,day:string)=>ReturnType<typeof D>|null):PricePoint[] {
-  const fx=new Map(rates.filter(rate=>rate.verified&&D(rate.unitsPerEur).gt(0)).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
+export function importedPrices(rows:SourceRow[], rates:FxValue[], marketFx?:(key:string,day:string)=>ReturnType<typeof D>|null,resolveFx=fxLookup(rates)):PricePoint[] {
   const points=new Map<string,PricePoint>();
   for(const row of rows){
     if(row.format!=='market-prices')continue;
     const {Instrument:key,Date:day,Close:close,Currency:currency}=row.data;
-    const rate=currency==='EUR'?'1':fx.get(day+'|'+currency);
-    const eurPerUnit=rate?D(1).div(rate):marketFx?.('cash:'+currency,day);
+    const rate=resolveFx(day,currency);
+    const eurPerUnit=rate?.eurPerUnit??marketFx?.('cash:'+currency,day);
     if(!eurPerUnit)continue;
     const point={key,day,price:D(close).mul(eurPerUnit).toFixed(),source:'Imported close'};
     points.set(key+'|'+day,point);

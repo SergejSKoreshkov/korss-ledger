@@ -3,15 +3,16 @@ import {canConfirmCashTransfer,transactionTransferRoutes} from './transfer-route
 import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {bankPersonalCategoryHint,bankStatementCategory,categoryBasis,categorySuggestionKey,maskedRevolutTopUp,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
+import {fxLookup,type FxLookup} from './fx';
 import {D, taxDate} from './money';
 import {monthlySpending} from './health';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
-import {applyTransferDecisions,linkTransfer,reconcileTransfers,transferIssues,type TransferDecisions} from './transfers';
+import {applyTransferDecisions,linkTransfer,reconcileTransfers,reconcileTargetedTransfers,reconcileManualTransfers,transferIssues,type TransferDecisions} from './transfers';
 import {reviewGroups} from './review-groups';
 import {taxAiCase,type TaxAiSuggestion} from './tax-review-ai';
 import {applyTransferRules,groupTransferIssues,type TransferRule} from './transfer-review-rules';
-import {instrumentId, priceLookup, type PricePoint} from './price-history';
+import {instrumentId, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
 import {bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
@@ -30,7 +31,7 @@ type ImportBatch = {
   profile?:StatementProfile;
   rowCount: number;
   raw: string;
-  preview: Record<string, unknown>;
+  preview: Record<string, unknown> & {warnings?:string[];sample?:Record<string,string>[];profileName?:string};
   createdAt: string;
 };
 type Account = AccountPolicy & {displayName: string | null; color: string | null};
@@ -62,6 +63,8 @@ export type VaultWorkspace = {
   transferAiAccepted?:Record<string,boolean>;
   taxAiSuggestions?:Record<string,TaxAiSuggestion>;
   vidLinks?: Record<string, string>;
+  holdingsLinks?: Record<string,string>;
+  bankAccounts?: Record<string,string>;
   accountValuations?: AccountValuation[];
   cashBalances?: CashBalance[];
   imports: ImportBatch[];
@@ -114,16 +117,10 @@ function balancesIn(value:unknown):BankBalance[] {
     (item.position==='opening'||item.position==='closing')):[];
 }
 
-function bankReference(row:SourceRow) {
-  const item=row.data;
-  if (!row.format.startsWith('bank-')||!item.Account||!item.Reference) return null;
-  return JSON.stringify([row.scope,item.Account,item.Reference,item.Date,item.Amount,item.Currency]);
-}
-
 export function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:string) {
   const match=number?workspace.vidLinks?.[hash(number)]:undefined;
   const exists = match && (workspace.accounts.some(account=>account.account===match) || workspace.manual.some(event=>event.account===match));
-  return exists ? match : bankAccountKey(scope,number);
+  return exists ? match : workspace.bankAccounts?.[hash(number)]??bankAccountKey(scope,number);
 }
 
 function bankSnapshots(workspace:VaultWorkspace) {
@@ -167,15 +164,12 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
     linked.push(event);
     matches.set(candidates[0].id,linked);
   }
-  const sourceAccounts=new Map<string,string>();
   const byId=new Map(events.map(event=>[event.id,event]));
   for(const [brokerId,bankEvents] of matches){
     if(bankEvents.length!==1)continue;
     bankEvents[0].kind='INTERNAL';
     linkTransfer(bankEvents[0],byId.get(brokerId)!);
-    sourceAccounts.set(brokerId,bankEvents[0].account);
   }
-  return sourceAccounts;
 }
 
 function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewValue>){
@@ -213,48 +207,22 @@ function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewVal
   }
   return purchases;
 }
-function investmentFunding(events:Event[], accounts:Account[], sourceAccounts:Map<string,string>, rates:Map<string,string>, year:number,bankPurchases:ReturnType<typeof reconcileBankInvestments>){
+function investmentFunding(events:Event[], accounts:Account[], rates:FxLookup, year:number,bankPurchases:ReturnType<typeof reconcileBankInvestments>){
   const tracked=new Set(accounts.filter(a=>a.regime==='investment'||/:(revolut|cdc)$/.test(a.account)).map(a=>a.account));
   const rows:{eventId:string;day:string;from:string|null;to:string;amountEur:string|null}[]=[];
-  const confirmed=events.filter(e=>tracked.has(e.account)&&e.kind==='DEPOSIT');
-  const manualGroups=new Map<string,Event[]>();
-  for(const event of events){
-    const group=(event as Event&{group?:string}).group;
-    if(event.rawKind!=='manual'||event.kind!=='INTERNAL'||!group)continue;
-    const items=manualGroups.get(group)??[];
-    items.push(event);manualGroups.set(group,items);
-  }
-  // An explicit transfer can identify the source of a unique deposit in the same currency.
-  const possible=new Map<string,string[]>();
-  const explicit:{out:Event;into:Event;counterparts:Event[]}[]=[];
-  for(const group of manualGroups.values()){
-    const out=group.find(e=>e.legs.length===1&&D(e.legs[0].quantity).lt(0));
-    const into=group.find(e=>e.legs.length===1&&D(e.legs[0].quantity).gt(0));
-    if(!out||!into||!tracked.has(into.account))continue;
-    const leg=into.legs[0];
-    const day=taxDate(into.date);
-    const counterparts=confirmed.filter(e=>e.account===into.account&&taxDate(e.date)===day
-      &&e.legs.some(item=>item.asset===leg.asset&&D(item.quantity).eq(leg.quantity)));
-    explicit.push({out,into,counterparts});
-    for(const item of counterparts)possible.set(item.id,[...possible.get(item.id)??[],out.account]);
-  }
   function include(event:Event,from:string|null,amount:string,currency:string,to=event.account){
     const day=taxDate(event.date);
     if(!day.startsWith(String(year)))return;
-    const rate=currency==='EUR'?'1':rates.get(day+'|'+currency);
-    rows.push({eventId:event.id,day,from,to,amountEur:rate&&D(rate).gt(0)?D(amount).div(rate).toFixed(2):null});
+    const rate=rates(day,currency);
+    rows.push({eventId:event.id,day,from,to,amountEur:rate?D(amount).mul(rate.eurPerUnit).toFixed(2):null});
   }
-  for(const e of confirmed){
-    const cash=e.legs.find(leg=>leg.asset.startsWith('cash:')&&D(leg.quantity).gt(0));
-    if(!cash)continue;
-    const sources=possible.get(e.id);
-    const manual=explicit.find(item=>item.counterparts.length===1&&item.counterparts[0].id===e.id);
-    const from=sourceAccounts.get(e.id)??(sources?.length===1&&manual?sources[0]:null);
+  for(const event of events){
+    if(!tracked.has(event.account)||event.kind!=='DEPOSIT'&&!event.transfer)continue;
+    const leg=event.legs.length===1?event.legs[0]:undefined;
+    if(!leg?.asset.startsWith('cash:')||!D(leg.quantity).gt(0))continue;
+    const from=event.transfer?.account??null;
     if(from&&tracked.has(from))continue;
-    include(e,from,cash.quantity,cash.asset.slice(5));
-  }
-  for(const {out,into,counterparts} of explicit){
-    if(!counterparts.length&&!tracked.has(out.account))include(into,out.account,into.legs[0].quantity,into.legs[0].asset.slice(5));
+    include(event,from,leg.quantity,leg.asset.slice(5));
   }
   for(const {event,from,to} of bankPurchases){
     const leg=event.legs[0];
@@ -304,9 +272,9 @@ function transferSourceRows(workspace:VaultWorkspace){
     for(const batch of workspace.imports){
       if(batch.status!=='committed'||!legacyBatches.has(batch.id))continue;
       try{
-        for(const {key,row} of readImport(batch)){
+        for(const {key,legacyKey,row} of readImport(batch)){
           if(!row.data.CounterpartyAccount&&!row.data.CategoryMerchant)continue;
-          const fingerprint=identities.get(key)??row.fingerprint;
+          const fingerprint=identities.get(key)??identities.get(legacyKey)??row.fingerprint;
           const saved=rows.get(fingerprint);
           if(saved)rows.set(fingerprint,{...saved,data:{...saved.data,
             CounterpartyAccount:saved.data.CounterpartyAccount??row.data.CounterpartyAccount,CategoryMerchant:saved.data.CategoryMerchant??row.data.CategoryMerchant}});
@@ -321,6 +289,9 @@ function transferSourceRows(workspace:VaultWorkspace){
 export function previewImport(workspace: VaultWorkspace, filename: string, bytes: Uint8Array, scope: string, selection: string[], explicitProfile?:StatementProfile) {
   if(!/^[a-zA-Z0-9_-]{1,40}$/.test(scope))throw Error('Use up to 40 letters, numbers, underscores or hyphens in the account label.');
   const sha256 = hash(bytes);
+  const existing=workspace.imports.find(item=>item.sha256===sha256&&(item.status==='committed'||selection.includes(item.id)));
+  if(existing)return {id:existing.id,status:existing.status,duplicate:true,
+    preview:{...existing.preview,format:existing.format,added:0,duplicates:existing.rowCount}};
   const profiles=workspace.statementProfiles??[];
   const matches=explicitProfile?[]:matchingProfiles(profiles,filename,bytes);
   if(matches.length>1)throw new StatementMappingRequired('Several profiles match. Choose the correct one.');
@@ -355,7 +326,18 @@ export function previewImport(workspace: VaultWorkspace, filename: string, bytes
   }
   const {format} = parsed;
   const rows = identifyRows(parsed.rows);
-  const summary = {...parsed.summary, detected: discover(normalize(parsed.rows)), warnings: parsed.warnings, sample: parsed.rows.slice(0, 5).map(r => r.data), format,
+  const scopeWarnings:string[]=[];
+  if(format.startsWith('revolut-')||format.startsWith('cdc-')){
+    const prior=Map.groupBy(workspace.rows.filter(row=>row.scope!==scope&&row.format===format),row=>row.scope);
+    for(const [other,previous] of prior){
+      const existing=new Set(identifyRows(previous.map(row=>({...row,scope}))).map(item=>item.key));
+      const overlap=rows.filter(item=>existing.has(item.key)).length;
+      if(overlap>=2&&overlap/Math.min(rows.length,previous.length)>=0.8){
+        scopeWarnings.push(`${overlap} transactions also appear under “${other}”. Use that account label if these exports belong to the same account.`);
+      }
+    }
+  }
+  const summary = {...parsed.summary, detected: discover(normalize(parsed.rows)), warnings: [...parsed.warnings,...scopeWarnings], sample: parsed.rows.slice(0, 5).map(r => r.data), format,
     profileName:parsed.profile?.name,profileVersion:parsed.profile?.version};
   let batch = workspace.imports.find(item => item.sha256 === sha256 && item.scope === scope && (item.format === format||item.status==='committed')&&
     (item.status==='committed'||item.profile?.id===parsed.profile?.id&&item.profile?.version===parsed.profile?.version));
@@ -364,37 +346,13 @@ export function previewImport(workspace: VaultWorkspace, filename: string, bytes
       createdAt: new Date().toISOString(),...(parsed.profile?{profile:structuredClone(parsed.profile)}:{})};
     workspace.imports.push(batch);
   }
-  const fingerprints = new Set(workspace.rows.filter(row => row.scope === scope && row.format === format).map(row => row.fingerprint));
-  const known = new Set(workspace.identities.filter(identity => fingerprints.has(identity.fingerprint)).map(identity => identity.key));
+  const known = new Set(identifyRows(workspace.rows).map(item=>item.key));
   for (const candidate of workspace.imports) {
-    if (selection.includes(candidate.id) && candidate.scope === scope && candidate.format === format && candidate.status === 'preview') {
+    if (selection.includes(candidate.id) && candidate.status === 'preview') {
       for (const {key} of readImport(candidate)) known.add(key);
     }
   }
-  const references = new Map<string,Set<Format>>();
-  const track = (row:SourceRow)=>{
-    const reference=bankReference(row);
-    if(!reference)return;
-    const formats=references.get(reference)??new Set<Format>();
-    formats.add(row.format);
-    references.set(reference,formats);
-  };
-  if(format.startsWith('bank-')){
-    workspace.rows.forEach(track);
-    for(const candidate of workspace.imports)if(candidate.status==='preview'&&selection.includes(candidate.id)&&candidate.format.startsWith('bank-')){
-      for(const {row} of readImport(candidate))track(row);
-    }
-  }
-  const duplicates = rows.filter(({key,row}) => {
-    if (format==='ledger-wallet') {
-      if (known.has(key)) return true;
-      known.add(key);
-      return false;
-    }
-    const reference=bankReference(row);
-    const alternatives=reference?references.get(reference):undefined;
-    return known.has(key)||!!alternatives&&[...alternatives].some(other=>other!==format&&(other==='bank-swedbank'||format==='bank-swedbank'));
-  }).length;
+  const duplicates = rows.filter(({key})=>known.has(key)).length;
   return {id: batch.id, status: batch.status, duplicate: batch.status === 'committed' || selection.includes(batch.id), preview: {...summary, added: rows.length - duplicates, duplicates}};
 }
 
@@ -404,25 +362,37 @@ export function rebuildRows(workspace: VaultWorkspace) {
   const identities = new Map(workspace.identities.map(row => [row.key, row.fingerprint]));
   const reserved = new Set(identities.values());
   const unique = new Set<string>();
-  const seenBankReferences=new Map<string,Format>();
+  const seenFiles=new Set<string>();
   workspace.rows = [];
   for (const batch of batches) {
-    for (const {key, row} of readImport(batch)) {
+    if(seenFiles.has(batch.sha256))continue;
+    seenFiles.add(batch.sha256);
+    const parsed=parseStatement(batch.filename,decodeKey(batch.raw),batch.scope,batch.profile);
+    batch.preview={...batch.preview,...parsed.summary};
+    batch.rowCount=parsed.rows.length;
+    if(batch.format.startsWith('bank-')){
+      const known=workspace.bankAccounts??={};
+      const numbers=new Set([...parsed.rows.map(row=>row.data.Account),...balancesIn(parsed.summary.bankBalances).map(balance=>balance.account)]);
+      for(const number of numbers)if(number)known[hash(number)]??=bankAccountKey(batch.scope,number);
+    }
+    for (const {key, legacyKey, row} of identifyRows(parsed.rows)) {
       if (unique.has(key)) continue;
-      const reference=bankReference(row);
-      const prior=reference?seenBankReferences.get(reference):undefined;
-      if(prior&&prior!==row.format&&(prior==='bank-swedbank'||row.format==='bank-swedbank'))continue;
-      if(reference&&!prior)seenBankReferences.set(reference,row.format);
       unique.add(key);
-      const fingerprint = identities.get(key) ?? (reserved.has(row.fingerprint) ? hash('overlap|' + key) : row.fingerprint);
+      const fingerprint = identities.get(key) ?? identities.get(legacyKey) ??
+        (reserved.has(row.fingerprint) ? hash('overlap|' + key) : row.fingerprint);
       if (!identities.has(key)) {
+        identities.set(key,fingerprint);
         workspace.identities.push({key, fingerprint});
         reserved.add(fingerprint);
       }
       workspace.rows.push({...row, fingerprint, batchId: batch.id});
     }
   }
-  const catalog = discover(normalize(workspace.rows));
+  const normalized=normalize(workspace.rows);
+  const banking=new Map(workspace.rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
+    trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
+  for(const event of normalized)event.account=banking.get(event.id)??event.account;
+  const catalog = discover(normalized);
   const snapshots=workspace.rows.filter(row=>row.format==='holdings-snapshot');
   const accountNames=new Map(snapshots.map(row=>[holdingsAccount(row,hash),row.data.Account]));
   const assetNames=new Map(snapshots.map(row=>[row.data['Asset Class']+':'+row.data.Instrument,row.data.Name]));
@@ -440,14 +410,13 @@ export function commitImport(workspace: VaultWorkspace, ids: string[]) {
   const found = workspace.imports.filter(item => wanted.has(item.id));
   if (found.length !== wanted.size) throw Error('An import was not found.');
   const before = workspace.rows.length;
-  const seen=new Set(workspace.imports.filter(item=>item.status==='committed').map(item=>JSON.stringify([item.scope,item.sha256])));
+  const seen=new Set(workspace.imports.filter(item=>item.status==='committed').map(item=>item.sha256));
   for(const item of found){
     if(item.status==='committed')continue;
-    const key=JSON.stringify([item.scope,item.sha256]);
-    if(seen.has(key))throw Error('This statement already has a committed import in the selected account.');
-    seen.add(key);
-    item.status='committed';
+    if(seen.has(item.sha256))throw Error('This statement has already been imported.');
+    seen.add(item.sha256);
   }
+  for(const item of found)item.status='committed';
   const count = rebuildRows(workspace);
   const added = count - before;
   const duplicates = found.reduce((sum, item) => sum + item.rowCount, 0) - added;
@@ -495,27 +464,25 @@ export function registryAccounts(workspace: VaultWorkspace, events: Event[]) {
   return [...registry.values()];
 }
 
-export function statementPrices(events: Event[], rates: FxValue[], marketPoints: PricePoint[] = []): PricePoint[] {
-  const fx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
-  const marketFx = priceLookup(marketPoints.filter(point=>point.source==='Frankfurter / ECB market FX'));
-  const prices = new Map<string,PricePoint>();
+function statementPrices(events:Event[],fx:FxLookup):PricePoint[] {
+  const prices=new Map<string,PricePoint>();
   const observedAt=(event:Event)=>event.execution?.at??event.statementValuation?.at??event.date;
   for (const event of [...events].sort((a,b)=>observedAt(a).localeCompare(observedAt(b)))) {
     if (event.assetClass==='cash'||!event.symbol) continue;
     const day = taxDate(observedAt(event)), key = event.assetClass+':'+event.symbol, id=key+'|'+day;
     const observation=event.execution??event.statementValuation;
     const currency=observation?.currency??event.currency;
-    const rate = currency==='EUR' ? '1' : fx.get(day+'|'+currency);
+    const rate = fx(day,currency);
     if(observation){
       const source=event.execution?'Statement execution':'Statement valuation';
-      const eurPerUnit=rate&&D(rate).gt(0)?D(1).div(rate):marketFx('cash:'+currency,day);
+      const eurPerUnit=rate?.eurPerUnit;
       if(eurPerUnit&&(event.execution||prices.get(id)?.source!=='Statement execution')){
         prices.set(id,{key,day,price:D(observation.price).mul(eurPerUnit).toFixed(),source});
       }
       continue;
     }
     if(!['BUY','SELL'].includes(event.kind)||D(event.quantity).lte(0)||!event.legs.some(leg=>leg.asset===key))continue;
-    const value = rate && D(rate).gt(0) ? D(event.gross).div(rate) : event.valueEur ? D(event.valueEur) : null;
+    const value = rate ? D(event.gross).mul(rate.eurPerUnit) : event.valueEur ? D(event.valueEur) : null;
     if (!value || value.lte(0)) continue;
     prices.set(id,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
   }
@@ -525,8 +492,10 @@ export function statementPrices(events: Event[], rates: FxValue[], marketPoints:
 export function state(workspace: VaultWorkspace, year: number) {
   const {rows, reviews, rates, settings, rules} = workspace;
   const reviewMap = Object.fromEntries(reviews.map(item => [item.eventId, item]));
-  const verifiedFx = new Map(rates.filter(rate=>rate.verified).map(rate=>[rate.date+'|'+rate.currency,rate.unitsPerEur]));
-  const events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>({...event}))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const today=taxDate(new Date().toISOString());
+  const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
+  const resolveFx=fxLookup(rates,marketPoints);
+  let events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>({...event}))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
   for(const event of events){const target=bankTargets.get(event.id);if(target)event.account=target;}
@@ -539,6 +508,18 @@ export function state(workspace: VaultWorkspace, year: number) {
     ])
   ].filter(Boolean));
   const sourceRows=transferSourceRows(workspace);
+  const positionAccounts=new Set(events.filter(event=>event.rawKind!=='holdings-snapshot'&&event.legs.some(leg=>!leg.asset.startsWith('cash:'))).map(event=>event.account));
+  const snapshotAccounts=workspace.accounts.filter(item=>item.account.includes(':holdings-')).map(item=>({
+    account:item.account,name:item.displayName??item.account,target:workspace.holdingsLinks?.[item.account]??null
+  }));
+  const mappedSnapshotAccounts=new Set<string>();
+  for(const event of events){
+    const target=workspace.holdingsLinks?.[event.account];
+    if(event.rawKind!=='holdings-snapshot'||!target||!workspace.accounts.some(item=>item.account===target))continue;
+    mappedSnapshotAccounts.add(event.account);
+    event.account=target;
+    if(positionAccounts.has(target))event.legs=[];
+  }
   for(const event of events){
     if(event.rawKind==='bank-swedbank'&&!reviewMap[event.id]?.kind&&event.legs.length===1&&D(event.legs[0].quantity).lt(0)&&bankStatementCategory(event.description)){
       event.kind='EXPENSE';
@@ -547,28 +528,32 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   applyTransferDecisions(events,workspace.transferDecisions??{});
   reconcileTransfers(events,sourceRows,ownedAccounts,reviewMap);
-  const fundingSources=reconcileBrokerFunding(events,reviewMap);
+  reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
   const excludedTransfers=new Set([...bankInvestments.map(item=>item.event.id),
     ...events.filter(event=>event.rawKind==='bank-swedbank'&&!!bankStatementCategory(event.description)).map(event=>event.id)]);
   if(workspace.transferRules){
     const tracked=new Set([...workspace.accounts.map(item=>item.account),...events.map(event=>event.account)]);
     const availableRules=Object.fromEntries(Object.entries(workspace.transferRules).filter(([,rule])=>tracked.has(rule.target)));
-    applyTransferRules(events,sourceRows,availableRules,reviewMap,new Set([
+    applyTransferRules(events,availableRules,reviewMap,new Set([
       ...excludedTransfers,...workspace.categories.map(item=>item.eventId),...workspace.transferDecisions?.dismissed??[]
     ]));
   }
+  reconcileTargetedTransfers(events,sourceRows,reviewMap,new Set([
+    ...excludedTransfers,...workspace.categories.map(item=>item.eventId),...workspace.transferDecisions?.dismissed??[]
+  ]));
+  events=reconcileManualTransfers(events,reviewMap);
   const transfers=transactionTransferRoutes(events);
   const transferReview=transferIssues(events,sourceRows,workspace.transferDecisions??{},excludedTransfers);
   const transferReviewIds=new Set(transferReview.map(item=>item.eventId));
   for (const event of events) {
-    if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME'].includes(event.kind)) continue;
-    const rate = verifiedFx.get(taxDate(event.date)+'|'+event.currency);
-    if (rate && D(rate).gt(0)) event.valueEur = D(event.gross).div(rate).toFixed();
+    if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME','DIVIDEND','DEPOSIT','WITHDRAWAL'].includes(event.kind)) continue;
+    const rate = resolveFx(taxDate(event.date),event.currency);
+    if(rate)event.valueEur=D(event.gross).mul(rate.eurPerUnit).toFixed();
   }
   const catalog = discover(events);
   const activeAccounts=new Set(catalog.accounts);
-  const absorbed=new Set<string>();
+  const absorbed=new Set(mappedSnapshotAccounts);
   for(const row of rows){
     if(!row.format.startsWith('bank-')||!row.data.Account)continue;
     const original=bankAccountKey(row.scope,row.data.Account);
@@ -590,9 +575,6 @@ export function state(workspace: VaultWorkspace, year: number) {
   const transferAiReviewed=transferGroups.filter(group=>group.target&&group.evidence&&workspace.transferAiAccepted?.[group.id]===true);
   const transferAiPending=transferGroups.filter(group=>group.target&&group.evidence&&workspace.transferAiAccepted?.[group.id]===undefined);
   const assets = [...workspace.assets, ...catalog.assets.filter(key => !workspace.assets.some(item => item.key === key)).map(defaultAsset)];
-  const today=taxDate(new Date().toISOString());
-  const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
-  const marketFx=priceLookup(marketPoints.filter(point=>point.source==='Frankfurter / ECB market FX'));
   const priceKeys=new Map(assets.flatMap(asset=>[
     [instrumentId(asset.key,'manual',null),asset.key], [instrumentId(asset.key,asset.provider,asset.providerId),asset.key]
   ]));
@@ -603,10 +585,19 @@ export function state(workspace: VaultWorkspace, year: number) {
   const manualPrices=assets.flatMap(asset=>asset.manualPrice&&asset.priceDate?
     [{key:asset.key,day:asset.priceDate,price:asset.manualPrice,source:'Manual'}]:[]);
   const cachedQuotes=workspace.quotes.map(quote=>({key:quote.assetKey,day:quote.asOf.slice(0,10),price:quote.priceEur,source:quote.provider}));
-  // Later sources override observations for the same instrument and date only.
-  const observations=[...cachedQuotes,...marketPoints,...cashPrices(rates),...statementPrices(events,rates,marketPoints),
-    ...importedPrices(rows,rates,marketFx),...savedPrices,...manualPrices];
-  const referencePrices=[...new Map(observations.filter(point=>point.day<=today&&D(point.price).gt(0)).map(point=>[point.key+'|'+point.day,point])).values()];
+  const observations=[...cachedQuotes,...marketPoints,...cashPrices(rates),...statementPrices(events,resolveFx),
+    ...importedPrices(rows,rates,undefined,resolveFx),...savedPrices,...manualPrices];
+  const sourcePriority=(source:string)=>{
+    const priorities:Record<string,number>={'Manual':6,'Imported close':5,'Statement execution':4,'Statement valuation':3,'Verified FX':2};
+    return priorities[source]??1;
+  };
+  const observationsByDay=new Map<string,PricePoint>();
+  for(const point of observations){
+    if(point.day>today||!D(point.price).gt(0))continue;
+    const id=point.key+'|'+point.day,previous=observationsByDay.get(id);
+    if(!previous||sourcePriority(point.source)>=sourcePriority(previous.source))observationsByDay.set(id,point);
+  }
+  const referencePrices=[...observationsByDay.values()];
   const latestReferences = new Map<string,PricePoint>();
   for (const point of referencePrices) {
     const prior = latestReferences.get(point.key);
@@ -645,20 +636,17 @@ export function state(workspace: VaultWorkspace, year: number) {
   }
   const holdings = [...positionMap.values()].map(position => {
     const setting = assets.find(item => item.key === position.key);
-    const quote = workspace.quotes.find(item => item.assetKey === position.key);
     const eurCash = position.key === 'cash:EUR';
     const undatedManual = setting?.provider==='manual'&&!setting.priceDate ? setting.manualPrice : null;
     const reference = latestReferences.get(position.key);
-    const datedQuote=setting?.provider!=='manual'&&quote&&quote.asOf.slice(0,10)<=today?quote:undefined;
-    const fallback = !eurCash&&!undatedManual&&reference&&(!datedQuote||reference.day>=datedQuote.asOf.slice(0,10))?reference:undefined;
-    const chosen = eurCash ? '1' : undatedManual ?? fallback?.price ?? datedQuote?.priceEur;
+    const chosen = eurCash ? '1' : undatedManual ?? reference?.price;
     return {
       ...position, name: setting?.name || position.key.split(':')[1], price: chosen ?? null,
       value: chosen && !position.warning ? D(position.quantity).mul(chosen).toFixed(2) : null,
-      provider: eurCash ? 'EUR' : fallback?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
-      asOf: fallback?.day ?? datedQuote?.asOf,
-      estimated: fallback?.source.startsWith('Statement ')??false,
-      stale: !fallback && !!quote && Date.now() - Date.parse(quote.fetchedAt) > 48 * 60 * 60 * 1000
+      provider: eurCash ? 'EUR' : reference?.source ?? setting?.provider ?? 'unmapped', providerId: setting?.providerId || '',
+      asOf: undatedManual?undefined:reference?.day,
+      estimated: !undatedManual&&(reference?.source.startsWith('Statement ')??false),
+      stale: !!reference && /^(Yahoo Finance|CoinGecko|Kraken|Frankfurter)/.test(reference.source) && Date.parse(today)-Date.parse(reference.day)>4*86_400_000
     };
   });
   const recorded = new Map((workspace.accountValuations??[]).map(item=>[item.account,item]));
@@ -682,7 +670,7 @@ export function state(workspace: VaultWorkspace, year: number) {
     const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
     return {account,tracked:trackedAccounts.has(account),amountEur:report?.amountEur??reconstructed,reconstructed,report,savedReport:saved??null,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
   });
-  const tax = calculateYear(events, year, rates, accounts, settings.costMethod);
+  const tax = calculateYear(events, year, rates, accounts, settings.costMethod,resolveFx);
   const groups = reviewGroups(events, year);
   const eventsById=new Map(events.map(event=>[event.id,event]));
   const taxAiCases=groups.map(group=>{
@@ -760,7 +748,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       learnable:!!identity,transferable:canConfirmCashTransfer(event)});
   }
   const expenses=expenseSummary(events,year,overrides,rules);
-  const income=incomeSummary(events,year,overrides,rules,verifiedFx);
+  const income=incomeSummary(events,year,overrides,rules,new Map());
   const imports = [...workspace.imports].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(({id, filename, format, status, rowCount, preview, scope, createdAt}) => ({id, filename, format, status, rowCount, preview, scope, createdAt}));
   const statementAccounts=bankBalances.map(({ledgerAccount,currency,date,position})=>({account:ledgerAccount,currency,date,position}));
@@ -768,7 +756,7 @@ export function state(workspace: VaultWorkspace, year: number) {
   const aiReviewedCategories=[...aiReviewed.values()].sort((a,b)=>Number(a.confidence==='high')-Number(b.confidence==='high')||Number(b.proposed)-Number(a.proposed));
   return {
     year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,fundingSources,verifiedFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([

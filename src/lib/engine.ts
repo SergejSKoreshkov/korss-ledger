@@ -1,21 +1,22 @@
 import { D, taxDate, assetKey, isFiat, roundMoney } from './money';
 import type { Event, FxValue, TaxLine, AccountPolicy } from './types';
 import Decimal from 'decimal.js';
+import {fxLookup,type FxLookup} from './fx';
 import {bankStatementCategory,categoryMatchText,merchantIdentity,reusableMerchant,type CategoryDirection} from './category-matching';
 export {categoryMatchText} from './category-matching';
+type DType = ReturnType<typeof D>;
 type Lot = { quantity: Decimal; cost: Decimal|null; currency: string; acquired: string; warnings: string[] };
 export type TaxReport = ReturnType<typeof calculateYear>;
-export function exchange(amount: string, currency: string, date: string, rates: FxValue[]) {
- if(currency==='EUR')return {value:D(amount),warnings:[] as string[]};
- const rate=rates.find(r=>r.date===date&&r.currency===currency);
- if(!rate)return {value:D(0),warnings:[`Missing ${currency}/EUR rate at the start of ${date}.`]};
- return {value:D(amount).div(rate.unitsPerEur),warnings:rate.verified?[]:[`Unverified ${currency}/EUR rate for ${date}.`]};
+function exchange(amount: string, currency: string, date: string, fx: FxLookup) {
+ const rate=fx(date,currency);
+ if(!rate)return {value:null,warnings:[`Missing ${currency}/EUR rate at the start of ${date}.`]};
+ return {value:D(amount).mul(rate.eurPerUnit),warnings:rate.verified?[]:[`Unverified ${currency}/EUR rate for ${date}.`]};
 }
-function receiptCost(e: Event, rates: FxValue[]) {
+function receiptCost(e: Event, fx: FxLookup) {
  if(e.basisEur!==undefined)return {value:D(e.basisEur),warnings:[] as string[]};
- return exchange(D(e.gross).plus(e.kind==='BUY'?e.fee:0).toFixed(),e.currency,taxDate(e.date),rates);
+ return exchange(D(e.gross).plus(e.kind==='BUY'?e.fee:0).toFixed(),e.currency,taxDate(e.date),fx);
 }
-export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
+export function taxLedger(events: Event[],rates: FxValue[],method='FIFO',resolveFx=fxLookup(rates)) {
  const inventory=new Map<string,Lot[]>();const lines:TaxLine[]=[]; const issues: {eventId:string;date:string;message:string}[]=[];
  const byId=new Map(events.map(event=>[event.id,event]));
  const movedLots=new Map<string,Lot[]>();
@@ -46,18 +47,18 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
   return {taken,remaining};
  }
  function consume(e:Event,symbol:string,quantity:Decimal) {
-  let cost=D(0);const warnings:string[]=[];
+  let cost=D(0),hasBasis=true;const warnings:string[]=[];
   const {taken,remaining}=take(e,symbol,quantity);
   for(const lot of taken){
-   if(lot.cost===null)warnings.push('Missing acquisition basis for '+symbol+'.');
+   if(lot.cost===null){hasBasis=false;warnings.push('Missing acquisition basis for '+symbol+'.');}
    else {
-    const fx=exchange(lot.cost.toFixed(),lot.currency,taxDate(e.date),rates);
-    cost=cost.plus(fx.value);warnings.push(...fx.warnings);
+    const fx=exchange(lot.cost.toFixed(),lot.currency,lot.acquired,resolveFx);
+    if(fx.value===null)hasBasis=false;else cost=cost.plus(fx.value);warnings.push(...fx.warnings);
    }
    warnings.push(...lot.warnings);
   }
-  if(remaining.gt('0.000000000001'))warnings.push('Insufficient '+symbol+' acquisition history ('+remaining.toFixed()+' units).');
-  return {cost,warnings:[...new Set(warnings)]};
+  if(remaining.gt('0.000000000001')){hasBasis=false;warnings.push('Insufficient '+symbol+' acquisition history ('+remaining.toFixed()+' units).');}
+  return {cost:hasBasis?cost:null,warnings:[...new Set(warnings)]};
  }
  function moveLots(out:Event,into:Event,symbol:string){
   const existing=movedLots.get(into.id);
@@ -74,8 +75,8 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
  for(const e of events) {
   const day=taxDate(e.date);const key=assetKey(e.assetClass,e.symbol);
   if(e.kind==='BUY') {
-   if(e.assetClass==='crypto') {const basis=receiptCost(e,rates);add(e,key,D(e.quantity),basis.warnings.length?null:basis.value,'EUR',basis.warnings);}
-   else add(e,key,D(e.quantity),D(e.gross).plus(e.fee),e.currency);
+   const basis=receiptCost(e,resolveFx);
+   add(e,key,D(e.quantity),basis.value,'EUR',basis.warnings);
   } else if(e.kind==='TRANSFER_IN'||e.kind==='REWARD'||e.kind==='CASHBACK') {
    const sending=e.kind==='TRANSFER_IN'&&e.transfer?byId.get(e.transfer.peerId):undefined;
    if(sending?.kind==='TRANSFER_OUT'){
@@ -89,13 +90,13 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
    let basis: Decimal|null=null;
    if(e.basisEur!==undefined)basis=D(e.basisEur);
    else if(e.treatment==='zero-basis'||e.treatment==='rebate')basis=D(0);
-   else if(e.treatment==='income') {const fx=receiptCost(e,rates);basis=fx.warnings.length?null:fx.value;}
+   else if(e.treatment==='income') {const fx=receiptCost(e,resolveFx);basis=fx.warnings.length?null:fx.value;}
    add(e,key,D(e.quantity),basis,'EUR',basis===null?e.warnings:[]);
   } else if(e.kind==='SWAP') {
    const outgoing=e.legs.filter(l=>!isFiat(l.asset.split(':')[1])&&D(l.quantity).lt(0));
    const incoming=e.legs.filter(l=>!isFiat(l.asset.split(':')[1])&&D(l.quantity).gt(0));
-   let basis=D(0);const warn=[...e.warnings];
-   for(const leg of outgoing){const used=consume(e,leg.asset,D(leg.quantity).abs());basis=basis.plus(used.cost);warn.push(...used.warnings);}
+   let basis:DType|null=D(0);const warn=[...e.warnings];
+   for(const leg of outgoing){const used=consume(e,leg.asset,D(leg.quantity).abs());basis=basis===null||used.cost===null?null:basis.plus(used.cost);warn.push(...used.warnings);}
    if(incoming.length!==1)warn.push('Multi-asset conversion requires reviewed allocation of carried cost.');
    for(const leg of incoming)add(e,leg.asset,D(leg.quantity),incoming.length===1&&!warn.length?basis:null,'EUR',warn);
    if(warn.length)issues.push({eventId:e.id,date:day,message:warn.join(' ')});
@@ -108,12 +109,13 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
     for(const lot of e.lots) {
      const buy=events.find(b=>b.account===e.account&&b.kind==='BUY'&&b.symbol===e.symbol&&b.date.slice(0,10)===lot.acquired);
      const fee=buy&&D(buy.quantity).gt(0)?D(buy.fee).mul(lot.quantity).div(buy.quantity):D(0);
-     const fx=exchange(D(lot.cost).plus(fee).toFixed(),lot.currency,day,rates);cost=cost.plus(fx.value);warnings.push(...fx.warnings);
+     const fx=exchange(D(lot.cost).plus(fee).toFixed(),lot.currency,lot.acquired,resolveFx);
+     cost=cost===null||fx.value===null?null:cost.plus(fx.value);warnings.push(...fx.warnings);
     }
    }
    if(e.basisEur!==undefined){cost=D(e.basisEur);warnings=warnings.filter(w=>!w.includes('acquisition')&&!w.includes('Insufficient'));}
-   const proceeds=exchange(e.gross,e.currency,day,rates);warnings.push(...proceeds.warnings);
-   lines.push({eventId:e.id,date:day,symbol:e.symbol,type:e.assetClass==='crypto'?'crypto':'stock',proceeds:proceeds.value.toFixed(),cost:cost.toFixed(),gain:proceeds.value.minus(cost).toFixed(),warnings:[...new Set(warnings)],country:e.country||'LV'});
+   const proceeds=exchange(e.gross,e.currency,day,resolveFx);warnings.push(...proceeds.warnings);
+   lines.push({eventId:e.id,date:day,symbol:e.symbol,type:e.assetClass==='crypto'?'crypto':'stock',proceeds:proceeds.value?.toFixed()??null,cost:cost?.toFixed()??null,gain:proceeds.value&&cost?proceeds.value.minus(cost).toFixed():null,warnings:[...new Set(warnings)],country:e.country||'LV'});
   } else if(e.kind==='FEE'&&e.rawKind.startsWith('ledger-wallet:')) {
    consume(e,key,D(e.quantity));
   } else if(e.kind==='TRANSFER_OUT') {
@@ -129,16 +131,17 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO') {
  }
  return {lines,issues};
 }
-export function calculateYear(events:Event[], year:number, rates:FxValue[], policies:AccountPolicy[]=[],method='FIFO') {
- const ledger=taxLedger(events,rates,method);const rate=year>=2025?'0.255':'0.20';const activity=events.filter(e=>taxDate(e.date).startsWith(String(year)));
+export function calculateYear(events:Event[], year:number, rates:FxValue[], policies:AccountPolicy[]=[],method='FIFO',resolveFx=fxLookup(rates)) {
+ const ledger=taxLedger(events,rates,method,resolveFx);
+ const byId=new Map(events.map(event=>[event.id,event]));const rate=year>=2025?'0.255':'0.20';const activity=events.filter(e=>taxDate(e.date).startsWith(String(year)));
  const warnings: {eventId:string;date:string;message:string}[]=[];
  function registered(e: {account:string;date:string}) {
   const p=policies.find(p=>p.account===e.account);
   return p?.regime==='investment'&&p.evidence&&p.effectiveOn&&taxDate(e.date)>=p.effectiveOn;
  }
- const lines=ledger.lines.filter(l=>l.date.startsWith(String(year))&&!registered(events.find(e=>e.id===l.eventId)!));
+ const lines=ledger.lines.filter(l=>l.date.startsWith(String(year))&&!registered(byId.get(l.eventId)!));
  for(const line of lines)for(const message of line.warnings)warnings.push({eventId:line.eventId,date:line.date,message});
- let stock=D(0),crypto=D(0);for(const l of lines){if(l.type==='stock')stock=stock.plus(l.gain);else crypto=crypto.plus(l.gain);}
+ let stock=D(0),crypto=D(0);for(const l of lines){if(l.gain===null)continue;if(l.type==='stock')stock=stock.plus(l.gain);else crypto=crypto.plus(l.gain);}
  const stockTaxable=Decimal.max(0,stock),cryptoTaxable=Decimal.max(0,crypto.plus(Decimal.min(0,stock)));
  let investmentIncome=D(0);const accountResults=[];
  for(const policy of policies.filter(p=>p.regime==='investment')) {
@@ -147,7 +150,7 @@ export function calculateYear(events:Event[], year:number, rates:FxValue[], poli
   for(const e of events.filter(e=>e.account===policy.account&&taxDate(e.date)>=(policy.effectiveOn||'9999')&&Number(taxDate(e.date).slice(0,4))<=year)) {
    if(e.kind==='INTERNAL'&&e.rawKind==='manual')warnings.push({eventId:e.id,date:taxDate(e.date),message:'Verify whether this manual transfer counts as an investment-account contribution or withdrawal.'});
    if(!['DEPOSIT','WITHDRAWAL'].includes(e.kind))continue;
-   const fx=receiptCost(e,rates);const sign=e.kind==='DEPOSIT'?1:-1;balance=balance.plus(fx.value.mul(sign));
+   const fx=receiptCost(e,resolveFx);const sign=e.kind==='DEPOSIT'?1:-1;if(fx.value!==null)balance=balance.plus(fx.value.mul(sign));
    if(taxDate(e.date).startsWith(String(year)))for(const message of fx.warnings)warnings.push({eventId:e.id,date:taxDate(e.date),message});
    if(balance.lt(0)){if(taxDate(e.date).startsWith(String(year)))income=income.plus(balance.abs());balance=D(0);}
   }
@@ -155,20 +158,20 @@ export function calculateYear(events:Event[], year:number, rates:FxValue[], poli
  }
  const incomeRows=activity.filter(e=>['REWARD','CASHBACK','DIVIDEND','OTHER','CORPORATE'].includes(e.kind)&&!registered(e));
  let additionalIncome=D(0);const income=incomeRows.map(e=>{
-  const fx=receiptCost(e,rates);let state=e.treatment||'unresolved';
+  const fx=receiptCost(e,resolveFx);let state=e.treatment||'unresolved';
   if(!e.warnings.length&&!e.treatment&&e.kind==='CORPORATE')state='unresolved';
-  if(state==='income')additionalIncome=additionalIncome.plus(fx.value);
+  if(state==='income'&&fx.value!==null)additionalIncome=additionalIncome.plus(fx.value);
   if(state==='unresolved')warnings.push({eventId:e.id,date:taxDate(e.date),message:e.warnings[0]||'Confirm income classification and treatment.'});
   if(state==='income')for(const message of fx.warnings)warnings.push({eventId:e.id,date:taxDate(e.date),message});
-  return {eventId:e.id,date:taxDate(e.date),symbol:e.symbol,kind:e.kind,gross:fx.value.toFixed(),withholding:e.withholding||'0',state,description:e.description};
+  return {eventId:e.id,date:taxDate(e.date),symbol:e.symbol,kind:e.kind,gross:fx.value?.toFixed()??null,withholding:e.withholding||'0',state,description:e.description};
  });
  const quarters=[1,2,3,4].map(q=>{
   const qLines=lines.filter(l=>Math.ceil(Number(l.date.slice(5,7))/3)===q);let s=D(0),c=D(0);
-  for(const l of qLines){if(l.type==='stock')s=s.plus(l.gain);else c=c.plus(l.gain);}
+  for(const l of qLines){if(l.gain===null)continue;if(l.type==='stock')s=s.plus(l.gain);else c=c.plus(l.gain);}
   const taxable=Decimal.max(0,s).plus(Decimal.max(0,c.plus(Decimal.min(0,s))));
   return {quarter:q,gain:taxable.toFixed(2),quarterlyRequired:taxable.gt(1000),tax:taxable.mul(rate).toFixed(2)};
  });
- return {year,rate,method,lines,income,accounts:accountResults,warnings,quarters,stockGain:stock.toFixed(2),cryptoGain:crypto.toFixed(2),capitalTax:stockTaxable.plus(cryptoTaxable).mul(rate).toFixed(2),investmentIncome:investmentIncome.toFixed(2),investmentTax:investmentIncome.mul(rate).toFixed(2),otherIncome:additionalIncome.toFixed(2),otherIncomeEstimate:additionalIncome.mul(rate).toFixed(2),estimatedTotal:stockTaxable.plus(cryptoTaxable).plus(investmentIncome).plus(additionalIncome).mul(rate).toFixed(2),exportReady:lines.length>0&&warnings.filter(w=>lines.some(l=>l.eventId===w.eventId)).length===0};
+ return {year,rate,method,lines,income,accounts:accountResults,warnings,quarters,stockGain:stock.toFixed(2),cryptoGain:crypto.toFixed(2),capitalTax:stockTaxable.plus(cryptoTaxable).mul(rate).toFixed(2),investmentIncome:investmentIncome.toFixed(2),investmentTax:investmentIncome.mul(rate).toFixed(2),otherIncome:additionalIncome.toFixed(2),otherIncomeEstimate:additionalIncome.mul(rate).toFixed(2),estimatedTotal:stockTaxable.plus(cryptoTaxable).plus(investmentIncome).plus(additionalIncome).mul(rate).toFixed(2),exportReady:lines.length>0&&lines.every(line=>line.gain!==null&&!line.warnings.length)};
 }
 export function positions(events:Event[]) {
  const balances=new Map<string,{key:string;account:string;quantity:Decimal}>();
@@ -182,7 +185,7 @@ export const defaultCategoryMatches:Record<string,string[]> = {
  Transport:['bolt','yandex','circle k','circlek','neste','dus','csdd','rīgas satiksme','mobilly'],
  Subscriptions:['spotify','netflix','youtube','apple com','google'],
  Health:['pharma','aptieka','drogas'],
- Collectibles:['crypto com'],
+ Collectibles:['rips card','trading rips'],
  Fees:['commission fee','bank fee','komisijas maksa','konta apkalpošanas maksa']
 };
 
@@ -232,11 +235,21 @@ export function budgetCategory(event:Event,overrides:Record<string,string>,rules
 export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {
  const rows=events.filter(e=>['EXPENSE','REFUND'].includes(e.kind)&&taxDate(e.date).startsWith(String(year))).map(e=>{
   const category=budgetCategory(e,overrides,rules);
-  return {eventId:e.id,date:taxDate(e.date),description:e.description,category:category??'Other',pendingCategory:category===null,amount:D(e.valueEur||0).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null};
+  return {eventId:e.id,date:taxDate(e.date),description:e.description,category:category??'Other',pendingCategory:category===null,amount:e.valueEur===null?null:D(e.valueEur).mul(e.kind==='REFUND'?-1:1).toFixed(2),missingFx:e.valueEur===null,currency:e.currency,nativeAmount:e.gross};
  });
- const categories=[...new Set([...defaultCategories,...rows.map(r=>r.category)])].map(name=>({name,total:roundMoney(rows.filter(r=>r.category===name).reduce((s,r)=>s.plus(r.amount),D(0)))}));
- const months=Array.from({length:12},(_,i)=>({month:i+1,total:roundMoney(rows.filter(r=>Number(r.date.slice(5,7))===i+1).reduce((s,r)=>s.plus(r.amount),D(0)))}));
- return {rows,categories,months,total:roundMoney(rows.reduce((s,r)=>s.plus(r.amount),D(0)))};
+ const totals=new Map(defaultCategories.map(name=>[name,D(0)]));
+ const monthTotals=Array.from({length:12},()=>D(0));
+ let net=D(0),missingFx=0;
+ for(const row of rows){
+  if(row.amount===null){missingFx++;continue;}
+  totals.set(row.category,(totals.get(row.category)??D(0)).plus(row.amount));
+  const month=Number(row.date.slice(5,7))-1;
+  monthTotals[month]=monthTotals[month].plus(row.amount);
+  net=net.plus(row.amount);
+ }
+ return {rows,missingFx,total:roundMoney(net),
+  categories:[...totals].map(([name,value])=>({name,total:roundMoney(value)})),
+  months:monthTotals.map((value,index)=>({month:index+1,total:roundMoney(value)}))};
 }
 
 

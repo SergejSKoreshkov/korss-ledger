@@ -32,19 +32,19 @@ Keep the private key and a database backup independently. The deployer controls 
 
 ### Existing installations
 
-The schema migration preserves older plaintext tables for an offline migration. The web app uses the encrypted workspace exclusively. Stop the old application and its pricing worker. Register a new account without adding any records. On a trusted machine with access to the old database and the saved key file, run:
-
-```sh
-npm run vault:migrate-legacy -- /path/to/korss-ledger-private-key.txt
-```
-
-Sign in with the same key and verify the imported workspace. The migration copies data into the encrypted workspace. The old tables and earlier backups must be retired separately after verification.
+Current migrations remove the obsolete single-user plaintext tables. Existing encrypted workspaces keep their private keys and data. For an installation still running the old plaintext application, use the migration script from revision `0366daf` to copy its data into a vault before deploying this version.
 
 ## Start with your statements
 1. Open Statements. Import the original brokerage account and P&L CSVs together, then the Crypto.com crypto, cash and card files. Keep the same account label for overlapping exports from one owner/account. Check the new and duplicate row counts, then confirm. The importer reconciles overlaps and preserves references when a statement is removed.
 2. Open Portfolio to enter dated EUR prices and verify negative holdings against statements. Use Add entry for holdings or expenses outside the imports.
 3. Choose a year and open Latvian taxes. Fetch historical exchange rates, inspect disposal rows and open the review queue. Check original cost, income receipt date, transfers, rewards and corporate actions. Record evidence with each correction. The income worksheet is separate from the disposal worksheet.
 4. Save taxpayer details in Settings before downloading a DK XML draft. Open it in EDS, check the selected period, original versus amendment, and compare its recalculation with the transaction worksheet. The app does not submit returns.
+
+### How records are reconciled
+
+A workspace saves the original statement, selected parser configuration, confirmed decisions and audit history. The browser rebuilds the transaction index from the encrypted statements. Re-importing the same file is idempotent across labels. Bank entries with verified account identifiers and matching references deduplicate across supported bank formats. Repeated entries inside one statement keep separate identities.
+
+The same account movements drive balances, spending, income and portfolio history. Explicit transfer targets and saved routes can identify a matching entry up to three days away. When there are multiple possible matches the app keeps the transfer in review. Imported movements take precedence over provisional manual transfer legs. Linking a holdings snapshot to its account keeps the dated prices available while transaction history supplies the quantities.
 
 See [UX decisions and workflows](docs/ux.md) for daily entries, account management and portfolio analysis.
 

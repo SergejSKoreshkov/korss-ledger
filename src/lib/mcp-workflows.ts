@@ -28,6 +28,7 @@ const cashBalance=z.strictObject({amountEur:signedEur,recordedOn:z.iso.date()});
 const createCashAccount=cashBalance.extend({displayName:z.string().trim().min(1).max(120)});
 const updateCashBalance=cashBalance.extend({account:accountName});
 const accountArgs=z.strictObject({account:accountName});
+const snapshotLink=z.strictObject({account:identifier,target:identifier.nullable()});
 const reportedBalance=updateCashBalance.extend({source:z.string().trim().min(2).max(100)});
 const incomeCategory=merchantDecision;
 const directions=z.enum(['spending','income']);
@@ -59,6 +60,7 @@ export const workflowDefinitions=[
  {name:'link_vid_account',description:'Request Ledger approval to link a masked VID register record to a tracked account',schema:vidLink,write:true},
  {name:'workspace_coverage',description:'Read available years and counts for imports, accounts, transactions and VID linkage',schema:z.strictObject({})},
  {name:'list_accounts',description:'Read tracked account identifiers, valuation coverage and masked VID account links',schema:z.strictObject(pageArgs)},
+ {name:'link_holdings_snapshot',description:'Request Ledger approval to reconcile a holdings snapshot with its transaction account or remove the link',schema:snapshotLink,write:true},
  {name:'list_imports',description:'Read statement names, import dates, formats and row counts',schema:z.strictObject(pageArgs)},
  {name:'list_holdings',description:'Read holdings with quantities, valuations, dated price sources and missing data',schema:z.strictObject({...pageArgs,account:identifier.optional()})},
  {name:'portfolio_history',description:'Read dated portfolio valuations and contribution history in pages',schema:z.strictObject({...pageArgs,days:z.union([z.number().int().min(1).max(365),z.literal('all')]),account:identifier.optional()})},
@@ -194,7 +196,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    const expenses=data.expenses.rows.filter(row=>ids.has(row.eventId));
    const income=[...ids.values()].filter(event=>event.kind==='INCOME');
    const byCategory=new Map<string,ReturnType<typeof D>>();
-   for(const row of expenses)if(!row.missingFx)byCategory.set(row.category,(byCategory.get(row.category)??D(0)).plus(row.amount));
+   for(const row of expenses)if(row.amount!==null)byCategory.set(row.category,(byCategory.get(row.category)??D(0)).plus(row.amount));
    const earned=income.reduce((sum,event)=>sum.plus(event.valueEur??0),D(0));
    const spent=[...byCategory.values()].reduce((sum,total)=>sum.plus(total),D(0));
    return {date,income:earned.toFixed(2),spending:spent.toFixed(2),net:earned.minus(spent).toFixed(2),
@@ -236,9 +238,19 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return {years:data.years,accounts:data.accounts.length,statementAccounts:data.statementAccounts.length,vidAccounts:data.vidAccounts.length,
      vidLinked:data.vidAccounts.filter(a=>a.account).length,imports:data.imports.length,transactions:data.events.length,reviews:data.groups.reduce((n,g)=>n+g.items.length,0)};
  case 'list_accounts':
-   return {tracked:page(data.accountValues.map(a=>({account:a.account,displayName:data.accounts.find(item=>item.account===a.account)?.displayName??null,amountEur:a.amountEur,reconstructed:a.reconstructed,reportedOn:a.report?.recordedOn,
+   return {snapshots:page(data.snapshotAccounts,from),tracked:page(data.accountValues.map(a=>({account:a.account,displayName:data.accounts.find(item=>item.account===a.account)?.displayName??null,amountEur:a.amountEur,reconstructed:a.reconstructed,reportedOn:a.report?.recordedOn,
      manualCashBalance:a.manualBalance?{amountEur:a.manualBalance.amountEur,recordedOn:a.manualBalance.recordedOn,inUse:a.usesManualBalance}:null,
      statement:data.statementAccounts.filter(s=>s.account===a.account)})),from),vid:page(data.vidAccounts,from)};
+ case 'link_holdings_snapshot':{
+   const input=snapshotLink.parse(args);
+   const snapshot=data.snapshotAccounts.find(item=>item.account===input.account);
+   if(!snapshot)throw Error('Choose a holdings snapshot account');
+   const target=data.accounts.find(item=>item.account===input.target&&!item.account.includes(':holdings-'));
+   if(input.target&&!target)throw Error('Choose an existing transaction account');
+   const message=target?`Link “${snapshot.name}” to “${target.displayName??target.account}”?`:`Remove the account link for “${snapshot.name}”?`;
+   if(!approve(message))throw Error('User declined');
+   return api('holdings/link',input);
+ }
  case 'list_imports':
    return page(data.imports.map(({id,filename,format,status,rowCount,createdAt,scope})=>({id,filename:shortened(filename),format,status,rowCount,createdAt,scope})),from);
  case 'list_holdings':

@@ -94,11 +94,15 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
           .find(value=>xmlText(xmlObject(value)['@_Ccy'])===currency && /^\d+(?:\.\d+)?$/.test(xmlText(value)));
         return xmlText(matching);
       };
-      const reference = xmlText(row.AcctSvcrRef) || xmlText(row.NtryRef);
+      const detailReference=(detail:Record<string,unknown>)=>{
+        const refs=xmlObject(detail.Refs);
+        return xmlText(refs.AcctSvcrRef)||xmlText(refs.EndToEndId)||xmlText(refs.TxId);
+      };
+      const reference = xmlText(row.AcctSvcrRef) || xmlText(row.NtryRef) || (details.length===1?detailReference(details[0]):'');
       const values = details.map(magnitude);
       if (details.length>1 && values.every(Boolean) && values.reduce((sum,value)=>sum.plus(value),D(0)).equals(amount)) {
         return details.map((detail,index)=>{
-          const ref = xmlText(xmlObject(detail.Refs).AcctSvcrRef) || (reference?reference+'#'+(index+1):'');
+          const ref = detailReference(detail) || (reference?reference+'#'+(index+1):'');
           return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail),partyName(detail));
         });
       }

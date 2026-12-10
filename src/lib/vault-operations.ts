@@ -64,6 +64,8 @@ function saveTransferLink(workspace:VaultWorkspace,events:Event[],eventId:string
   const event=events.find(item=>item.id===eventId),peer=events.find(item=>item.id===peerId);
   if(!event||!peer||event.account===peer.account)throw Error('Choose a matching entry on another account.');
   const amount=movementOf(event),other=movementOf(peer);
+  const a=event.legs[0]?.asset,b=peer.legs[0]?.asset;
+  if(a!==b&&!(a?.startsWith('cash:')&&b?.startsWith('cash:')))throw Error('Choose a matching asset or two cash accounts.');
   if(amount.isZero()||other.isZero()||amount.isNegative()===other.isNegative())throw Error('A transfer needs one outgoing and one incoming entry.');
   for(const id of [eventId,peerId]){
     if(events.find(item=>item.id===id)?.transfer?.peerId&&!(workspace.transferDecisions?.links??[]).some(link=>link.from===id||link.to===id))
@@ -295,13 +297,12 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const data=state(workspace,year);
         if(version!==data.aiReviewVersion)throw Error('AI-reviewed categories changed. Check the refreshed list and try again.');
         const skipped=new Set(exclude);
-        const rows=data.aiReviewedCategories.filter(row=>!row.eventIds.some(id=>skipped.has(id)));
-        // Approved new categories join the list before anything uses them.
-        for(const row of rows){
+        const rows=data.aiReviewedCategories.filter(row=>!row.eventIds.some(id=>skipped.has(id))).map(row=>{
           const field=row.direction==='income'?'incomeCategories':'spendingCategories';
-          const known=data[field];
-          if(!known.includes(row.category)&&!(workspace[field]??[]).includes(row.category))workspace[field]=[...(workspace[field]??[]),row.category];
-        }
+          const category=[...data[field],...workspace[field]??[]].find(name=>name.toLowerCase()===row.category.toLowerCase())??row.category;
+          if(![...data[field],...workspace[field]??[]].includes(category))workspace[field]=[...(workspace[field]??[]),category];
+          return {...row,category};
+        });
         const identities=new Map<string,string|null>();
         for(const row of rows){
           const identity=reusableMerchant(row.description);
@@ -405,6 +406,17 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const previous = workspace.settings;
         if (previous.costMethod !== data.costMethod && new Date().getFullYear() - previous.costMethodSince < 10 && workspace.rows.length) throw Error('The saved cost method is within its ten-year commitment. Review the historical method before changing it.');
         workspace.settings = {...previous, ...data};
+      } else if (path === 'holdings/link') {
+        const {account,target}=z.strictObject({account:z.string(),target:z.string().nullable()}).parse(input);
+        if(!workspace.accounts.some(item=>item.account===account&&account.includes(':holdings-')))throw Error('Choose a holdings snapshot account.');
+        const links=workspace.holdingsLinks??={};
+        if(target===null)delete links[account];
+        else{
+          if(target.includes(':holdings-')||!workspace.accounts.some(item=>item.account===target))throw Error('Choose an existing transaction account.');
+          if(Object.entries(links).some(([source,destination])=>source!==account&&destination===target))throw Error('This account already has a linked snapshot history.');
+          links[account]=target;
+        }
+        record(workspace,'holdings.link',{account,target});
       } else if (path === 'asset') {
         const data = z.object({key: z.string(), name: z.string().max(120).optional(), provider: z.literal('manual'), manualPrice: decimal.nullable(), priceDate: z.iso.date().nullable(), marketSymbol:z.string().regex(/^[A-Za-z0-9.^=-]{1,48}$/).nullable().optional(), marketCurrency:z.string().regex(/^[A-Z]{3}$/).nullable().optional()}).parse(input);
         if(data.manualPrice!==null&&(!data.priceDate||Number(data.manualPrice)<=0))throw Error('Enter a positive price and its valuation date.');

@@ -1,5 +1,6 @@
 import {authPayload, encodeKey, openVault, sealVault, unlockKey, type VaultKey} from './vault-crypto';
 import {emptyWorkspace, type VaultWorkspace} from './vault-workspace';
+import {cloneWorkspace,hydrateWorkspace,persistWorkspace} from './vault-format';
 import {vaultPartSize, vaultSizeLimit} from './vault-transfer';
 import {clearCachedVault, readCachedVault, writeCachedVault} from './vault-cache';
 
@@ -92,11 +93,8 @@ function createClientVault(key: VaultKey, onLock: () => void) {
       workspace = await openVault(key, revision, ciphertext.buffer);
       void writeCachedVault(accountId, revision, ciphertext);
     }
-    if (!workspace || typeof workspace !== 'object' || !('version' in workspace) || workspace.version !== 1) {
-      throw Error('This workspace uses an unsupported format.');
-    }
     requireKey();
-    snapshot = {workspace: workspace as VaultWorkspace, revision};
+    snapshot = {workspace:hydrateWorkspace(workspace), revision};
     return snapshot;
   }
 
@@ -113,11 +111,11 @@ function createClientVault(key: VaultKey, onLock: () => void) {
   function update<T>(operation: (workspace: VaultWorkspace) => T | Promise<T>) {
     return queue(async () => {
       const current = await load();
-      const workspace = structuredClone(current.workspace);
+      const workspace = cloneWorkspace(current.workspace);
       const result = await operation(workspace);
       const key = requireKey();
       const revision = current.revision + 1;
-      const ciphertext = await sealVault(key, revision, workspace);
+      const ciphertext = await sealVault(key, revision, persistWorkspace(workspace));
       if (ciphertext.length > vaultSizeLimit) throw Error('The encrypted workspace exceeds 64 MiB.');
       const path = '/uploads/' + crypto.randomUUID();
       const headers = {'X-Ledger-Revision': String(current.revision)};

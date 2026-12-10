@@ -194,11 +194,15 @@ export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue>
  const removed=new Set<string>();
  for(const group of swapGroups.values()) {
   if(group.some(e=>D(e.legs[0].quantity).gt(0))&&group.some(e=>D(e.legs[0].quantity).lt(0))) {
-   const first=group[0]; first.id=hash(group.map(e=>e.id).sort().join('|'));first.legs=group.flatMap(e=>e.legs);first.sourceIds=group.flatMap(e=>e.sourceIds);first.description='Crypto conversion';
+   const first=group[0];
+   const legacyId=hash(group.map(e=>e.id).sort().join('|'));
+   first.id=reviews[legacyId]?legacyId:hash('conversion|'+first.account+'|'+first.date+'|'+(first.rawKind.startsWith('dust')?'dust':'swap'));
+   first.legs=group.flatMap(e=>e.legs);first.sourceIds=group.flatMap(e=>e.sourceIds);first.description='Crypto conversion';
    group.slice(1).forEach(e=>removed.add(e.id));
   }else group.forEach(e=>e.warnings.push('Conversion counterpart missing. Historic cost cannot yet be transferred.'));
  }
  return events.filter(e=>!removed.has(e.id)).map(e=>{
+  e.sourceKind=e.kind;
   const review=reviews[e.id];if(!review)return e;
   if(review.kind)e.kind=review.kind as Kind;
   if(review.receivedAt){e.date=dateText(review.receivedAt);e.warnings=e.warnings.filter(w=>!w.startsWith('Verify the date'));}

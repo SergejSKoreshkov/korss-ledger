@@ -6,6 +6,7 @@ import {rmSync} from 'node:fs';
 import {NextRequest} from 'next/server';
 import {generatePrivateKey, unlockKey, authPayload, encodeKey, sealVault, openVault} from '../src/lib/vault-crypto';
 import {emptyWorkspace, previewImport, commitImport, deleteImport, state} from '../src/lib/vault-workspace';
+import {hydrateWorkspace,persistWorkspace} from '../src/lib/vault-format';
 import {workspaceActions} from '../src/lib/vault-operations';
 import {vaultPartSize} from '../src/lib/vault-transfer';
 import type {ClientVault} from '../src/lib/vault-client';
@@ -30,7 +31,6 @@ async function main() {
     const {GET, POST, PUT} = await import('../src/app/api/[...path]/route');
     const {SESSION_COOKIE} = await import('../src/lib/auth');
     const {db} = await import('../src/lib/db');
-    const {readLegacyWorkspace} = await import('../src/lib/legacy-workspace');
 
     async function request(path: string, method: 'GET' | 'POST' | 'PUT', headers: Record<string, string> = {}, body?: BodyInit) {
       const req = new NextRequest('http://localhost/api/' + path, {method, headers: {host: 'localhost', origin: 'http://localhost', ...headers}, body});
@@ -192,7 +192,9 @@ async function main() {
 
     const bulk = randomBytes(5 * 1024 * 1024).toString('base64');
     workspace.history.push({action: 'test.synthetic', detail: bulk, createdAt: new Date().toISOString()});
-    const ciphertext = await sealVault(key, 1, workspace);
+    const serialized=persistWorkspace(workspace);
+    assert.equal('rows' in serialized,false);
+    const ciphertext = await sealVault(key, 1, serialized);
     assert.ok(ciphertext.length > 4_500_000);
     const upload = 'vault/uploads/' + randomUUID();
     const competingUpload = 'vault/uploads/' + randomUUID();
@@ -213,10 +215,12 @@ async function main() {
     assert.equal((await request('vault', 'GET', {...first, 'If-None-Match': '"1"'})).status, 304);
     const stored = await db.vaultAccount.findUniqueOrThrow({where: {publicKey: key.publicKey}});
     assert.deepEqual(stored.ciphertext, ciphertext);
+    const legacy = await db.$queryRaw<{table_name: string}[]>`
+      SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name IN ('AppSetting', 'ImportBatch', 'RawRow', 'Review', 'PriceObservation')
+    `;
+    assert.deepEqual(legacy, []);
     assert.ok(!Buffer.from(stored.ciphertext!).includes(Buffer.from(confidential)));
-    assert.equal(await db.appSetting.count(), 0);
-    assert.equal(await db.importBatch.count(), 0);
-    assert.equal(await db.rawRow.count(), 0);
     const otherSession = session(await post('auth/verify', await proofFor(other, 'register')), other.publicKey);
     assert.deepEqual(await (await request('vault', 'GET', otherSession)).json(), {revision: 0, size: 0});
     assert.equal((await request('vault/parts/1/0', 'GET', otherSession)).status, 409);
@@ -237,17 +241,18 @@ async function main() {
       assert.equal(data.byteLength, Math.min(vaultPartSize, envelope.length - offset));
       envelope.set(new Uint8Array(data), offset);
     }
-    assert.deepEqual(await openVault(restoredKey, 1, envelope.buffer), workspace);
+    const restoredWorkspace=hydrateWorkspace(await openVault(restoredKey, 1, envelope.buffer));
+    assert.deepEqual(restoredWorkspace.rows,workspace.rows);
+    assert.equal(restoredWorkspace.settings.name,confidential);
+    assert.equal(state(restoredWorkspace,2026).expenses.total,'15.00');
     await assert.rejects(openVault(other, 1, envelope.buffer));
     await assert.rejects(openVault(restoredKey, 2, envelope.buffer));
     const tampered = envelope.slice(0);
     tampered[30] ^= 1;
     await assert.rejects(openVault(restoredKey, 1, tampered.buffer));
 
-    await db.appSetting.create({data: {name: confidential}});
-    assert.equal((await readLegacyWorkspace()).settings.name, confidential);
     await db.$disconnect();
-    console.log('PASS PostgreSQL migrations, private-key authentication, replay rejection, account isolation, encrypted multipart persistence, legacy reading and import reconciliation.');
+    console.log('PASS PostgreSQL migrations, private-key authentication, replay rejection, account isolation, encrypted multipart persistence, plaintext table removal and import reconciliation.');
   } finally {
     if (started) await pg.stop();
     rmSync(directory, {recursive: true, force: true});

@@ -74,6 +74,7 @@ export function evolution(events:Event[],prices:PricePoint[],end:string,days:num
       const positions=balances.get(e.account)??new Map<string,ReturnType<typeof D>>();
       for(const leg of e.legs)positions.set(leg.asset,(positions.get(leg.asset)||D(0)).plus(leg.quantity));
       balances.set(e.account,positions);
+      if(e.rawKind==='holdings-snapshot'&&e.legs.length){unknownFlows++;continue;}
       if(e.transfer){
         if(inPortfolio(e.transfer.account))continue;
         const leg=e.legs.length===1?e.legs[0]:undefined;

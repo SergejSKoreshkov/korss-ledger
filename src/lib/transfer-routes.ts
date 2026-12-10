@@ -15,7 +15,7 @@ export function transactionTransferRoutes(events:Event[]):Partial<Record<string,
   const routes:Partial<Record<string,TransferRoute>>={};
   for(const event of events){
     const transfersAsset=event.kind==='TRANSFER_IN'||event.kind==='TRANSFER_OUT';
-    const transfersCash=event.kind==='INTERNAL'&&isCashMovement(event);
+    const transfersCash=['INTERNAL','DEPOSIT','WITHDRAWAL'].includes(event.kind)&&isCashMovement(event);
     if(!event.transfer&&!transfersAsset&&!transfersCash)continue;
     const movement=event.legs[0];
     const isOutgoing=event.kind==='TRANSFER_OUT'||event.kind!=='TRANSFER_IN'&&movement&&D(movement.quantity).lt(0);

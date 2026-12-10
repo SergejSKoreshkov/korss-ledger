@@ -14,7 +14,6 @@
     "verify:statements": "node --import tsx scripts/verify-statements.ts",
     "db:local": "node --import tsx scripts/local-postgres.ts",
     "test:integration": "node --import tsx scripts/integration.ts",
-    "vault:migrate-legacy": "node --env-file-if-exists=.env --import tsx scripts/migrate-legacy-vault.ts",
     "build:vercel": "npm run build && npm run db:migrate",
     "lint": "eslint ."
   },

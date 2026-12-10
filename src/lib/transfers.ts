@@ -91,6 +91,7 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
  pairUnique(cash,(out,into)=>{
   if(!closeInTime(out,into))return false;
   if((out.row?.format==='cdc-cash'||out.row?.format==='cdc-crypto')&&into.row?.format==='cdc-card')return out.row.scope===into.row.scope;
+  if(out.row?.format.startsWith('bank-')&&into.row?.format==='cdc-card')return /\bcrypto[ .]com\b/i.test(out.event.description);
   if(!out.accountNumber||!into.accountNumber||out.accountNumber===into.accountNumber)return false;
   if(out.peer&&out.peer!==into.accountNumber||into.peer&&into.peer!==out.accountNumber)return false;
   const knownPeer=out.peer===into.accountNumber||into.peer===out.accountNumber;
@@ -120,17 +121,109 @@ export function applyTransferDecisions(events:Event[],decisions:TransferDecision
   const out=byId.get(link.from),into=byId.get(link.to);
   if(!out||!into||out.transfer||into.transfer||out.account===into.account)continue;
   if(!signed(out).lt(0)||!signed(into).gt(0))continue;
+  if(out.legs[0].asset!==into.legs[0].asset&&!(cashLeg(out)&&cashLeg(into)))continue;
   linkTransfer(out,into);
-  if(cashLeg(out)&&cashLeg(into)){out.kind='INTERNAL';into.kind='INTERNAL';}
+  if(cashLeg(out)&&cashLeg(into)){
+   for(const event of [out,into])if(!['DEPOSIT','WITHDRAWAL'].includes(event.kind))event.kind='INTERNAL';
+  }
   else{out.kind='TRANSFER_OUT';into.kind='TRANSFER_IN';out.warnings=[];into.warnings=[];}
  }
  for(const [eventId,target] of Object.entries(decisions.targets??{})){
   const event=byId.get(eventId);
   if(!event||event.transfer||!target.account||target.account===event.account||signed(event).isZero())continue;
   event.transfer={peerId:'',account:target.account};
-  if(cashLeg(event))event.kind='INTERNAL';
+  if(cashLeg(event)){if(!['DEPOSIT','WITHDRAWAL'].includes(event.kind))event.kind='INTERNAL';}
   else event.kind=signed(event).lt(0)?'TRANSFER_OUT':'TRANSFER_IN';
  }
+}
+
+const cashTransferKinds = new Set(['INTERNAL','EXPENSE','INCOME','DEPOSIT','WITHDRAWAL']);
+const dayDistance = (a: Event, b: Event) => Math.abs(Date.parse(taxDate(a.date))-Date.parse(taxDate(b.date)))/86_400_000;
+const cashMovementKey = (event: Event, amount: ReturnType<typeof D>) =>
+ JSON.stringify([event.account,cashLeg(event)?.asset,amount.toFixed()]);
+
+function cashMovements(events: Event[]) {
+ const index = new Map<string, Event[]>();
+ for (const event of events) {
+  if (!cashLeg(event) || !cashTransferKinds.has(event.kind) || signed(event).isZero()) continue;
+  const key = cashMovementKey(event,signed(event));
+  const group = index.get(key) ?? [];
+  group.push(event);
+  index.set(key,group);
+ }
+ return (account: string, event: Event, amount: ReturnType<typeof D>) =>
+  (index.get(JSON.stringify([account,cashLeg(event)?.asset,amount.toFixed()])) ?? [])
+   .filter(other => dayDistance(event,other)<=3);
+}
+
+export function reconcileTargetedTransfers(events: Event[], rows:Map<string,SourceRow>, reviews: Record<string,ReviewValue>, excluded: Set<string>) {
+ const byMovement = cashMovements(events);
+ const candidates = new Map<string, Event[]>();
+ const claims = new Map<string, number>();
+ const eligible = (event: Event) => !excluded.has(event.id) &&
+  (!reviews[event.id]?.kind || reviews[event.id].kind==='INTERNAL');
+ for (const event of events) {
+  if (!event.transfer || event.transfer.peerId || !cashLeg(event) || !eligible(event)) continue;
+  const matches = byMovement(event.transfer.account,event,signed(event).neg()).filter(peer =>
+   eligible(peer) && !peer.transfer?.peerId && (!peer.transfer || peer.transfer.account===event.account) &&
+   counterpartiesAgree(
+    {event,amount:signed(event),accountNumber:rows.get(event.id)?.data.Account,peer:rows.get(event.id)?.data.CounterpartyAccount},
+    {event:peer,amount:signed(peer),accountNumber:rows.get(peer.id)?.data.Account,peer:rows.get(peer.id)?.data.CounterpartyAccount}
+   ));
+  candidates.set(event.id,matches);
+  for (const peer of matches) claims.set(peer.id,(claims.get(peer.id)??0)+1);
+ }
+ for (const event of events) {
+  const matches = candidates.get(event.id);
+  if (matches?.length!==1) continue;
+  const [peer] = matches;
+  if (claims.get(peer.id)!==1 || event.transfer?.peerId || peer.transfer?.peerId) continue;
+  if (candidates.has(peer.id) && candidates.get(peer.id)?.length!==1) continue;
+  linkTransfer(event,peer);
+  for (const leg of [event,peer]) if (!['DEPOSIT','WITHDRAWAL'].includes(leg.kind)) leg.kind='INTERNAL';
+ }
+}
+
+// A manual transfer is provisional on each side until an imported movement supports it.
+export function reconcileManualTransfers(events: (Event & {group?:string})[], reviews: Record<string,ReviewValue>) {
+ const byMovement = cashMovements(events.filter(event => event.sourceIds.length>0));
+ const groups = new Map<string, Event[]>();
+ for (const event of events) {
+  if (event.rawKind!=='manual' || event.kind!=='INTERNAL' || !event.group || !cashLeg(event)) continue;
+  const legs = groups.get(event.group) ?? [];
+  legs.push(event);
+  groups.set(event.group,legs);
+ }
+ const matches = new Map<string, Event[]>();
+ const claims = new Map<string, number>();
+ for (const legs of groups.values()) {
+  if (legs.length!==2) continue;
+  for (const leg of legs) {
+   const candidates = byMovement(leg.account,leg,signed(leg)).filter(event =>
+    (!reviews[event.id]?.kind || reviews[event.id].kind==='INTERNAL') &&
+    ['INTERNAL','DEPOSIT','WITHDRAWAL'].includes(event.kind) &&
+    (!event.transfer || event.transfer.account===legs.find(other=>other!==leg)?.account));
+   matches.set(leg.id,candidates);
+   for (const event of candidates) claims.set(event.id,(claims.get(event.id)??0)+1);
+  }
+ }
+ const replaced = new Set<string>();
+ for (const legs of groups.values()) {
+  if (legs.length!==2 || !legs.some(leg=>matches.get(leg.id)?.length)) continue;
+  const groupIds=new Set(legs.map(leg=>leg.id));
+  for(const leg of legs)if(leg.transfer&&groupIds.has(leg.transfer.peerId))delete leg.transfer;
+  const resolved = legs.map(leg=>{
+   const candidates=matches.get(leg.id)??[];
+   if (!candidates.length) return leg;
+   replaced.add(leg.id);
+   return candidates.length===1 && claims.get(candidates[0].id)===1 ? candidates[0] : undefined;
+  });
+  const [first,second]=resolved;
+  if (!first || !second || first.transfer?.peerId && first.transfer.peerId!==second.id ||
+      second.transfer?.peerId && second.transfer.peerId!==first.id) continue;
+  linkTransfer(first,second);
+ }
+ return events.filter(event=>!replaced.has(event.id));
 }
 
 const referenceOf=(row:SourceRow|undefined)=>{
@@ -198,7 +291,7 @@ const transferKinds=['INTERNAL','EXPENSE','INCOME','REFUND','DEPOSIT','WITHDRAWA
 // Lists transfers that lack a side and budget entries that look like the two sides of one transfer.
 export function transferIssues(events:Event[],rows:Map<string,SourceRow>,decisions:TransferDecisions,exempt:Set<string>=new Set()):TransferIssue[]{
  const dismissed=new Set(decisions.dismissed??[]);
- const open=events.filter(event=>!event.transfer&&event.legs.length===1&&!signed(event).isZero()&&transferKinds.includes(event.kind));
+ const open=events.filter(event=>!event.transfer?.peerId&&event.legs.length===1&&!signed(event).isZero()&&transferKinds.includes(event.kind));
  const index=new Map<string,Event[]>();
  for(const event of open){
   const key=event.legs[0].asset+'|'+signed(event).abs().toFixed();
@@ -220,13 +313,20 @@ export function transferIssues(events:Event[],rows:Map<string,SourceRow>,decisio
    .sort((a,b)=>b.score-a.score||a.date.localeCompare(b.date)).slice(0,6);
  };
  const byId=new Map(events.map(event=>[event.id,event]));
+ const importedAccounts=new Set(events.filter(event=>event.sourceIds.length).map(event=>event.account));
+ const targetMatches=cashMovements(open);
+ const targetedPeers=new Set(open.flatMap(event=>event.transfer&&cashLeg(event)?targetMatches(event.transfer.account,event,signed(event).neg()).map(peer=>peer.id):[]));
  const issues:TransferIssue[]=[];
  for(const event of open){
-  if(exempt.has(event.id)||event.description.startsWith('Cash-side evidence'))continue;
+  if(exempt.has(event.id)||dismissed.has(event.id)||event.description.startsWith('Cash-side evidence'))continue;
   const outgoing=signed(event).isNegative();
   const missing=outgoing?'destination' as const:'source' as const;
-  if(event.kind==='INTERNAL'&&cashLeg(event)||event.kind==='TRANSFER_IN'||event.kind==='TRANSFER_OUT'){
-   issues.push({...describe(event),status:'incomplete',missing,candidates:candidatesFor(event,5)});
+  if(event.transfer&&!importedAccounts.has(event.transfer.account))continue;
+  const candidates=candidatesFor(event, event.transfer?3:5).filter(item=>!event.transfer||item.account===event.transfer.account);
+  if(event.transfer||['INTERNAL','DEPOSIT','WITHDRAWAL'].includes(event.kind)&&cashLeg(event)||event.kind==='TRANSFER_IN'||event.kind==='TRANSFER_OUT'){
+   issues.push({...describe(event),status:'incomplete',missing,candidates});
+  }else if(targetedPeers.has(event.id)){
+   issues.push({...describe(event),status:'possible',missing,candidates});
   }else if(outgoing&&event.sourceIds.length&&!dismissed.has(event.id)&&['EXPENSE','WITHDRAWAL'].includes(event.kind)){
    const candidates=candidatesFor(event,3).filter(candidate=>{
     const other=byId.get(candidate.eventId)!;

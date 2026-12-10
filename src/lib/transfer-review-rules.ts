@@ -1,8 +1,8 @@
 import {categoryMatchText,maskedRevolutTopUp} from './category-matching';
-import {D,taxDate} from './money';
+import {D} from './money';
 import {hash} from './parser';
-import {linkTransfer,type TransferIssue} from './transfers';
-import type {Event,ReviewValue,SourceRow} from './types';
+import type {TransferIssue} from './transfers';
+import type {Event,ReviewValue} from './types';
 
 export type TransferRule={account:string;target:string;label:string};
 const savingsWithdrawal=/^izmaksa no krajrika$/u;
@@ -65,40 +65,13 @@ export function groupTransferIssues(events:Event[],issues:TransferIssue[],year:n
  });
 }
 
-export function applyTransferRules(events:Event[],rows:Map<string,SourceRow>,rules:Record<string,TransferRule>,reviews:Record<string,ReviewValue>,exempt:Set<string>){
- const routeKey=(account:string,day:string,asset:string,quantity:string)=>JSON.stringify([account,day,asset,D(quantity).toFixed()]);
- const positions=new Map<string,Event[]>();
- for(const event of events){
-  if(exempt.has(event.id)||!transferPattern(event))continue;
-  const leg=event.legs[0];
-  const key=routeKey(event.account,taxDate(event.date),leg.asset,leg.quantity);
-  const group=positions.get(key)??[];
-  group.push(event);
-  positions.set(key,group);
- }
+export function applyTransferRules(events:Event[],rules:Record<string,TransferRule>,reviews:Record<string,ReviewValue>,exempt:Set<string>){
  for(const event of events){
   if(event.transfer||exempt.has(event.id)||reviews[event.id]?.kind&&reviews[event.id]?.kind!=='INTERNAL')continue;
   const pattern=transferPattern(event);
   const rule=pattern&&rules[pattern.key];
   if(!rule||rule.account!==event.account||rule.target===event.account)continue;
-  const leg=event.legs[0];
-  const row=rows.get(event.id);
-  const date=taxDate(event.date);
-  const potential=(positions.get(routeKey(rule.target,date,leg.asset,D(leg.quantity).neg().toFixed()))??[]).filter(peer=>{
-   if(peer.transfer||reviews[peer.id]?.kind&&reviews[peer.id]?.kind!=='INTERNAL')return false;
-   const other=rows.get(peer.id);
-   const reference=(row?.data.Reference??'').trim();
-   return (peer.kind==='INTERNAL'||peer.kind==='DEPOSIT'&&pattern?.hint==='topup'||
-     reference.length>=4&&reference===other?.data.Reference?.trim()||!!other?.data.CounterpartyAccount&&other.data.CounterpartyAccount===row?.data.Account)&&
-    (!row?.data.CounterpartyAccount||!other?.data.Account||row.data.CounterpartyAccount===other.data.Account)&&
-    (!other?.data.CounterpartyAccount||!row?.data.Account||other.data.CounterpartyAccount===row.data.Account);
-  });
-  const peer=potential.length===1?potential[0]:undefined;
-  if(peer){
-   const matching=(positions.get(routeKey(event.account,date,leg.asset,leg.quantity))??[]).filter(other=>
-    !other.transfer?.peerId&&transferPattern(other)?.key===pattern?.key);
-   if(matching.length===1){linkTransfer(event,peer);event.kind='INTERNAL';peer.kind='INTERNAL';continue;}
-  }
-  event.transfer={account:rule.target,peerId:''};event.kind='INTERNAL';
+  event.transfer={account:rule.target,peerId:''};
+  if(!['DEPOSIT','WITHDRAWAL'].includes(event.kind))event.kind='INTERNAL';
  }
 }

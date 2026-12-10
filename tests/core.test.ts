@@ -50,3 +50,15 @@ test('ambiguous P&L remains linked evidence without duplicating a broker sale',(
  assert.ok(rows.every(e=>e.sourceIds.includes('lot')&&e.warnings.some(w=>w.includes('multiple account transactions'))));
  assert.equal(calculateYear(rows,2026,[]).lines.length,2);
 });
+
+test('foreign stock basis uses acquisition-date FX and leaves unavailable proceeds blank',()=>{
+ const [buy,sale]=pair('stock','100','100').map(event=>({...event,currency:'USD'}));
+ const rates=[buy,sale].map((event,index)=>({date:event.date.slice(0,10),currency:'USD',unitsPerEur:String(index+1),source:'Verified test rate',verified:true}));
+ const result=calculateYear([buy,sale],2026,rates);
+ assert.equal(result.lines[0].cost,'100');
+ assert.equal(result.lines[0].proceeds,'50');
+ assert.equal(result.lines[0].gain,'-50');
+ const missing=calculateYear([buy,sale],2026,rates.slice(0,1));
+ assert.equal(missing.lines[0].gain,null);
+ assert.equal(missing.exportReady,false);
+});
