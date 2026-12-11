@@ -468,7 +468,7 @@ test('values an existing USD Ledger Wallet import in Overview and Evolution with
   assert.equal(before.accounts.some(item=>item.account===placeholder),false);
   assert.equal(before.holdings[0].value,null);
   assert.deepEqual(planMarkets(before).plan.find(item=>item.key==='cash:USD')?.request,
-    {provider:'fx',symbol:'USD',currency:'USD',history:'all'});
+    {provider:'fx',symbol:'USD',currency:'USD',history:'all',start:'2026-01-03'});
   workspace.marketSeries={'cash:USD':{request:{provider:'fx',symbol:'USD',currency:'USD'},fetchedAt:'2026-01-04T12:00:00Z',
     points:[{day:'2026-01-02',price:'0.875',source:'Frankfurter / ECB market FX'}]}};
   const after=state(workspace,2026);
@@ -677,7 +677,8 @@ test('retains the original execution date when the Revolut tax receipt date is r
   const sale=initial.events.find(item=>item.kind==='SELL')!;
   await api('review',{eventId:sale.id,treatment:'reviewed',receivedAt:'2026-02-03',note:'Broker receivable was confirmed'});
   const reviewed=state(workspace,2026);
-  assert.equal(reviewed.events.find(item=>item.id===sale.id)?.date.slice(0,10),'2026-02-03');
+  assert.equal(reviewed.events.find(item=>item.id===sale.id)?.date.slice(0,10),'2026-02-01');
+  assert.equal(reviewed.tax.lines.find(line=>line.eventId===sale.id)?.date,'2026-02-03');
   assert.equal(reviewed.referencePrices.find(item=>item.price==='55')?.day,'2026-02-01');
 });
 
@@ -1067,4 +1068,74 @@ test('encrypted workspace format restores source rows and deduplicates category 
  assert.equal(restored.expenses.rows[0].eventId,id);
  assert.equal(restored.expenses.rows[0].category,'Custom');
  assert.equal(restored.expenses.total,'5.00');
+});
+
+test('linked snapshots fill missing instruments and reconcile same-day balances',async()=>{
+ const {workspace,add,api}=fixture();
+ add('broker.csv','Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n2026-01-01,AAA,BUY,2,10,20,EUR,1');
+ add('holdings.csv','Snapshot Date,Account,Asset Class,Instrument,Name,Quantity,Unit Price,Currency\n2026-01-02,Broker,stock,BBB,Second,3,7,EUR\n2026-01-02,Broker,stock,AAA,First,4,10,EUR');
+ await api('holdings/link',{account:state(workspace,2026).snapshotAccounts[0].account,target:'main:revolut'});
+ const data=state(workspace,2026);
+ assert.equal(data.holdings.find(h=>h.key==='stock:BBB')?.value,'21.00');
+ assert.equal(data.holdings.find(h=>h.key==='stock:AAA')?.quantity,'4');
+ assert.equal(data.snapshotDifferences.length,1);
+});
+
+test('dated account valuations retain history, reject future reports and remove only the latest',async()=>{
+ const {workspace,api}=fixture();
+ const account='main:revolut';workspace.accounts.push(defaultAccount(account));
+ for(const [recordedOn,amountEur] of [['2025-01-01','500'],['2026-01-01','550']])
+  await api('account/valuation',{account,amountEur,recordedOn,source:'Fixture'});
+ assert.equal(workspace.accountValuations?.length,2);
+ await assert.rejects(api('account/valuation',{account,amountEur:'999',recordedOn:'2099-01-01',source:'Fixture'}));
+ await api('account/valuation/remove',{account});
+ assert.equal(state(workspace,2026).accountValues[0].amountEur,'500');
+});
+
+test('evidence download excludes other years and unrelated audit details',async()=>{
+ const {workspace,add}=fixture();
+ add('last-year.csv','Date,Description,Amount,Currency,Reference\n2025-04-04,Early store,-3,EUR,REF1');
+ add('later.csv','Date,Description,Amount,Currency,Reference\n2026-04-04,Private later store,-3,EUR,REF2');
+ workspace.history.push({action:'account.cash-balance',detail:'later private note',createdAt:'2026-06-05'});
+ const {createExport}=await import('../src/lib/vault-operations');
+ const exported=createExport(workspace,'export/evidence',2025,null).text;
+ assert.match(exported,/Early store/);
+ assert.doesNotMatch(exported,/later private note|later\.csv|Private later store/);
+});
+
+test('custom report analysis drains more than sixteen merchants including abstentions',async t=>{
+ const {workspace,add,vault}=fixture();
+ const {analyzeCustomView}=await import('../src/lib/custom-views-client');
+ const {createCustomView}=await import('../src/lib/custom-views');
+ const view=createCustomView({name:'Merchants',direction:'spending',categories:[],autoAi:true,groups:[{id:'shops',name:'Shops'}]});
+ workspace.customViews=[view];
+ workspace.categoryAiEnabled=true;
+ const names=Array.from({length:20},(_,i)=>'Sample shop '+String.fromCharCode(97+i));
+ const batch=add('purchases.csv','Date,Description,Amount,Currency,Reference\n'+names.map((name,i)=>'2026-04-04,'+name+',-10,EUR,REF'+i).join('\n'));
+ for(const row of workspace.rows)row.data.CategoryMerchant=row.data.Description;
+ let calls=0;
+ t.mock.method(globalThis,'fetch',async()=>{
+   calls++;
+   return Response.json({matches:[{entry:0,group:0,reason:'Matched fixture'}]});
+ });
+ const result=await analyzeCustomView(vault,view.id,2026,[batch.id]);
+ assert.deepEqual(result,{reviewed:20,suggested:2});
+ assert.equal(calls,2);
+ assert.deepEqual(await analyzeCustomView(vault,view.id,2026,[batch.id]),{reviewed:0,suggested:0});
+ assert.equal(calls,2);
+});
+
+test('older vaults restore surviving valuation history without reviving removed observations',async()=>{
+ const {workspace}=fixture();
+ delete workspace.datedValuations;
+ const first={account:'main:revolut',source:'Statement',amountEur:'123',recordedOn:'2024-01-01'};
+ const second={...first,amountEur:'456',recordedOn:'2025-01-01'};
+ const last={...first,amountEur:'567',recordedOn:'2026-01-01'};
+ workspace.accountValuations=[last];
+ workspace.history=[{action:'account.valuation',detail:first,createdAt:first.recordedOn},
+  {action:'account.valuation.remove',detail:{account:first.account},createdAt:first.recordedOn},
+  {action:'account.valuation',detail:second,createdAt:second.recordedOn}];
+ const {hydrateWorkspace,persistWorkspace}=await import('../src/lib/vault-format');
+ const restored=hydrateWorkspace(persistWorkspace(workspace));
+ assert.deepEqual(restored.accountValuations,[second,last]);
 });

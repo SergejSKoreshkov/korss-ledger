@@ -44,7 +44,7 @@ export function holdingsEvents(rows:SourceRow[],hash:(input:string)=>string):Eve
     balances.set(key,quantity);
     return {id:row.fingerprint,account,date,kind:'INTERNAL',description:r.Name+' · position snapshot',symbol:r.Instrument,
       assetClass,quantity:delta.abs().toFixed(),currency:r.Currency,gross:'0',fee:'0',valueEur:null,
-      legs:delta.isZero()?[]:[{asset,quantity:delta.toFixed()}],sourceIds:[row.fingerprint],warnings:[],rawKind:'holdings-snapshot',
+      snapshotQuantity:quantity.toFixed(),legs:delta.isZero()?[]:[{asset,quantity:delta.toFixed()}],sourceIds:[row.fingerprint],warnings:[],rawKind:'holdings-snapshot',
       statementValuation:{at:date,currency:r.Currency,price:r['Unit Price']}};
   });
 }

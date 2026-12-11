@@ -12,6 +12,7 @@ model VaultAccount {
   sessions   VaultSession[]
   mcpLink McpLink?
   uploads    VaultUploadPart[]
+  blocks     VaultBlock[]
 }
 
 model CategoryAiQuota {
@@ -38,6 +39,7 @@ model VaultChallenge {
 }
 
 model VaultSession {
+  lastInput DateTime @default(now())
   tokenHash String       @id
   publicKey String
   account   VaultAccount @relation(fields: [publicKey], references: [publicKey], onDelete: Cascade)
@@ -89,4 +91,15 @@ model McpJob {
   expires DateTime
   @@index([linkId,claimed,expires])
   @@index([expires])
+}
+
+model VaultBlock {
+  stagedAt DateTime? @default(now())
+  publicKey String
+  id String
+  ciphertext Bytes
+  revision Int
+  account VaultAccount @relation(fields:[publicKey],references:[publicKey],onDelete:Cascade)
+  @@id([publicKey,id])
+  @@index([publicKey,revision],map:"VaultBlock_owner_revision")
 }

@@ -207,7 +207,7 @@ export function Evolution({vault,data,account,setAccount,edit,openEvent,range,se
   {!!result?.growth.length&&<details className="chart-method"><summary>Asset price growth</summary>
    <div className="table-wrap"><table><thead><tr><th>Instrument</th><th>EUR price change</th><th>Observed dates</th></tr></thead><tbody>
     {result.growth.map(row=><tr key={row.key}><td><button className="table-link" onClick={()=>edit(row.key)}><AssetLabel assetKey={row.key} lookup={lookup}/></button></td>
-     <td>{row.change?row.change.percent+'%':'—'}</td><td>{row.change?row.change.start+' to '+row.change.end:'Needs two dated prices'}</td></tr>)}
+     <td>{row.change?row.change.percent+'%':'—'}</td><td>{row.change?row.change.start+' to '+row.change.end:row.firstObservation?'First observation '+row.firstObservation:'No dated prices'}</td></tr>)}
    </tbody></table></div><p>Price change excludes dividends, trading activity and corporate action adjustments.</p>
   </details>}
  </section>;

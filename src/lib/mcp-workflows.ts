@@ -132,7 +132,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  case 'remove_reported_account_balance':{
    const input=accountArgs.parse(args);
    const isManual=name==='remove_manual_cash_balance';
-   const prior=(isManual?w.cashBalances:w.accountValuations)?.find(a=>a.account===input.account);
+   const prior=isManual?w.cashBalances?.find(a=>a.account===input.account):data.accountValues.find(a=>a.account===input.account)?.savedReport;
    if(!prior)return {unchanged:true};
    if(!approve('Remove the '+(isManual?'manual cash balance':'provider-reported total')+' of EUR '+prior.amountEur+' for '+input.account+' recorded on '+prior.recordedOn+'?'))throw Error('User declined');
    return api(isManual?'account/cash-balance/remove':'account/valuation/remove',input);

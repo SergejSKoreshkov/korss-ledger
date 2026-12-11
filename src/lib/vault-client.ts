@@ -1,10 +1,12 @@
 import {authPayload, encodeKey, openVault, sealVault, unlockKey, type VaultKey} from './vault-crypto';
-import {emptyWorkspace, type VaultWorkspace} from './vault-workspace';
+import {hash} from './parser';
+import {packBlocks,unpackBlocks} from './vault-blocks';
+import {emptyWorkspace,markSavedSnapshot, type VaultWorkspace} from './vault-workspace';
 import {cloneWorkspace,hydrateWorkspace,persistWorkspace} from './vault-format';
 import {vaultPartSize, vaultSizeLimit} from './vault-transfer';
 import {clearCachedVault, readCachedVault, writeCachedVault} from './vault-cache';
 
-type Snapshot = {revision: number; workspace: VaultWorkspace};
+type Snapshot = {revision: number; workspace: VaultWorkspace;refs:Awaited<ReturnType<typeof unpackBlocks>>['refs']};
 export type ClientVault = ReturnType<typeof createClientVault>;
 
 async function post(path: string, body?: unknown) {
@@ -93,8 +95,18 @@ function createClientVault(key: VaultKey, onLock: () => void) {
       workspace = await openVault(key, revision, ciphertext.buffer);
       void writeCachedVault(accountId, revision, ciphertext);
     }
+    const {payload,refs}=await unpackBlocks(workspace,key,async id=>{
+      const cacheKey=accountId+':'+id;
+      const cached=await readCachedVault(cacheKey,0);
+      if(cached&&hash(new Uint8Array(cached))===id)return cached;
+      const response=await api('/blocks/'+id);
+      await check(response);
+      const bytes=await response.arrayBuffer();
+      void writeCachedVault(cacheKey,0,new Uint8Array(bytes));
+      return bytes;
+    });
     requireKey();
-    snapshot = {workspace:hydrateWorkspace(workspace), revision};
+    snapshot = {workspace:markSavedSnapshot(hydrateWorkspace(payload)), revision,refs};
     return snapshot;
   }
 
@@ -115,7 +127,10 @@ function createClientVault(key: VaultKey, onLock: () => void) {
       const result = await operation(workspace);
       const key = requireKey();
       const revision = current.revision + 1;
-      const ciphertext = await sealVault(key, revision, persistWorkspace(workspace));
+      const {manifest,refs}=await packBlocks(persistWorkspace(workspace),key,revision,current.refs,async(id,body)=>{
+        await check(await api('/blocks/'+id,{method:'PUT',body,headers:{'X-Ledger-Revision':String(current.revision),'Content-Type':'application/octet-stream'}}));
+      });
+      const ciphertext = await sealVault(key, revision, manifest);
       if (ciphertext.length > vaultSizeLimit) throw Error('The encrypted workspace exceeds 64 MiB.');
       const path = '/uploads/' + crypto.randomUUID();
       const headers = {'X-Ledger-Revision': String(current.revision)};
@@ -128,10 +143,10 @@ function createClientVault(key: VaultKey, onLock: () => void) {
       }
       await check(await api(path, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
-        body: JSON.stringify({size: ciphertext.length})
+        body: JSON.stringify({size: ciphertext.length,blocks:[...refs.values()].map(ref=>ref.id)})
       }));
       requireKey();
-      snapshot = {revision, workspace};
+      snapshot = {revision, workspace:markSavedSnapshot(workspace),refs};
       void writeCachedVault(accountId, revision, ciphertext);
       return result;
     });

@@ -51,7 +51,14 @@ export async function accountFor(request: NextRequest) {
   const hash = readToken(request);
   if (!hash) return null;
   const session = await db.vaultSession.findUnique({where: {tokenHash: hash}});
-  return session && session.expiresAt > new Date() ? session.publicKey : null;
+  return session && session.lastInput.getTime()>Date.now()-16*60000 && session.expiresAt > new Date() ? session.publicKey : null;
+}
+
+export async function markInput(request:NextRequest){
+  const tokenHash=readToken(request);
+  if(!tokenHash)return false;
+  const result=await db.vaultSession.updateMany({where:{tokenHash,publicKey:request.headers.get('X-Ledger-Account')??'',expiresAt:{gt:new Date()},lastInput:{gt:new Date(Date.now()-16*60000)}},data:{lastInput:new Date()}});
+  return result.count===1;
 }
 
 export async function revokeSession(request: NextRequest) {

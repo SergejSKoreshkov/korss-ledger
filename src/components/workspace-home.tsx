@@ -13,18 +13,18 @@ const eur = new Intl.NumberFormat('en-IE', {style:'currency', currency:'EUR'});
 const dateLabel = new Intl.DateTimeFormat('en-IE', {dateStyle:'medium', timeZone:'UTC'});
 const displayAccount = (data:Data, id:string) => data.accounts.find(a=>a.account===id)?.displayName || accountName(id);
 
-function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(value:string)=>void}){
+function CashFlowChart({data,today,inspect}:{data:Data;today:string;inspect:(period:string)=>void}){
   const [period,setPeriod]=useState<'month'|'year'>('month');
   const [point,setPoint]=useState(-1);
   const year=today.slice(0,4),month=today.slice(0,7);
   const size=period==='year'?12:new Date(Number(year),Number(month.slice(5)),0).getDate();
   const labels=new Intl.DateTimeFormat('en-IE',{month:'short',timeZone:'UTC'});
   const dates=Array.from({length:size},(_,i)=>period==='year'?year+'-'+String(i+1).padStart(2,'0'):month+'-'+String(i+1).padStart(2,'0'));
-  const byDate=new Map(dates.map(date=>[date,{income:0,spent:0}]));
+  const byDate=new Map(dates.map(date=>[date,{income:0,spent:0,missing:0}]));
   for(const [kind,rows] of [['income',data.income.rows],['spent',data.expenses.rows]] as const){
     for(const row of rows){
       const bucket=byDate.get(period==='year'?row.date.slice(0,7):row.date);
-      if(bucket&&!row.missingFx)bucket[kind]+=Number(row.amount);
+      if(bucket){if(row.missingFx)bucket.missing++;else bucket[kind]+=Number(row.amount);}
     }
   }
   const slots=[...byDate];
@@ -33,7 +33,7 @@ function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(v
   const amplitude=top-bottom;
   const bar=(value:number)=>({height:Math.abs(value)/amplitude*100+'%',bottom:(Math.min(0,value)-bottom)/amplitude*100+'%'});
 
-  const totals=slots.reduce((total,[,value])=>({income:total.income+value.income,spent:total.spent+value.spent}),{income:0,spent:0});
+  const totals=slots.reduce((total,[,value])=>({income:total.income+value.income,spent:total.spent+value.spent,missing:total.missing+value.missing}),{income:0,spent:0,missing:0});
   const label=(index:number)=>period==='year'?labels.format(new Date(dates[index]+'-01T00:00:00Z')):String(index+1);
   const display=slots[point]?.[1]??totals;
   return <section className="panel overview-cashflow">
@@ -45,6 +45,7 @@ function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(v
       <span><i className="cash-in"/>Income <strong>{eur.format(display.income)}</strong></span>
       <span><i className="cash-out"/>Spending <strong>{eur.format(display.spent)}</strong></span>
     </div>
+    {display.missing>0&&<p role="status">Partial totals · {display.missing} entries need exchange rates.</p>}
     <div className="cashflow-bars" style={{gridTemplateColumns:'repeat('+size+',minmax(0,1fr))'}} aria-hidden="true">
      {slots.map(([date,value],index)=><button type="button" key={date} tabIndex={-1} className={index===point?'active':''} onClick={()=>setPoint(index===point?-1:index)}
       title={label(index)+' · Income '+eur.format(value.income)+' · Spending '+eur.format(value.spent)}>
@@ -56,12 +57,12 @@ function CashFlowChart({data,today,navigate}:{data:Data;today:string;navigate:(v
       <label>{period==='year'?'Inspect month':'Inspect day'}<select value={point} onChange={event=>setPoint(Number(event.target.value))}>
         <option value={-1}>Period total</option>{dates.map((date,index)=><option key={date} value={index}>{period==='year'?label(index):dateLabel.format(new Date(date))}</option>)}
       </select></label>
-      <button onClick={()=>navigate('expenses')}>View spending</button>
+      <button onClick={()=>inspect(dates[point]??(period==='year'?year:month))}>View spending</button>
     </div>
   </section>;
 }
 
-export function OverviewHome({data, today, navigate, addCash}:{data:Data; today:string; navigate:(view:string)=>void; addCash:()=>void}) {
+export function OverviewHome({data, today, navigate, addCash,inspect}:{inspect:(period:string)=>void;data:Data; today:string; navigate:(view:string)=>void; addCash:()=>void}) {
   const investment = investmentAccounts(data.events,data.accounts);
   const portfolio = data.accountValues.filter(account=>investment.has(account.account));
   const cash = data.accountValues.filter(account=>!investment.has(account.account));
@@ -69,6 +70,7 @@ export function OverviewHome({data, today, navigate, addCash}:{data:Data; today:
   const month = today.slice(0,7);
   const expenses = data.expenses.rows.filter(row=>row.date.startsWith(month));
   const income = data.income.rows.filter(row=>row.date.startsWith(month));
+  const missingFx=[...expenses,...income].filter(row=>row.missingFx).length;
   const net = income.reduce((sum,row)=>sum+(row.missingFx?0:Number(row.amount)),0)-expenses.reduce((sum,row)=>sum+(row.missingFx?0:Number(row.amount)),0);
   const waitingImports = data.imports.filter(item=>item.status==='preview').length;
   const reviewCount = data.groups.reduce((sum,group)=>sum+group.items.length,0);
@@ -97,12 +99,12 @@ export function OverviewHome({data, today, navigate, addCash}:{data:Data; today:
       </div>
     </section>}
     <div className="home-metrics">
-      <section><h2>Total account value</h2><strong>{total(data.accountValues)}</strong><small>{data.accountValues.filter(account=>account.amountEur!==null).length} of {data.accountValues.length} accounts valued</small></section>
+      <section><h2>Total account value</h2><strong>{total(data.accountValues)}</strong><small>{data.accountValues.filter(account=>account.amountEur!==null).length} of {data.accountValues.length} accounts valued{missingPrices>0?' · Partial: '+missingPrices+' positions unpriced':''}</small></section>
       <section><h2>Cash balances</h2><strong>{total(cash)}</strong><button onClick={()=>navigate('accounts')}>View accounts</button></section>
-      <section><h2>Portfolio value</h2><strong>{total(portfolio)}</strong><button onClick={()=>navigate('assets')}>View portfolio</button></section>
-      <section><h2>This month’s net cash flow</h2><strong>{data.year===Number(today.slice(0,4))?eur.format(net):'—'}</strong><button onClick={()=>navigate('expenses')}>View spending</button></section>
+      <section><h2>Portfolio value</h2><strong>{total(portfolio)}</strong>{missingPrices>0&&<small>Partial valuation · check missing prices</small>}<button onClick={()=>navigate('assets')}>View portfolio</button></section>
+      <section><h2>This month’s net cash flow</h2><strong>{data.year===Number(today.slice(0,4))?eur.format(net):'—'}</strong>{missingFx>0&&<small>Partial · {missingFx} missing exchange rates</small>}<button onClick={()=>navigate('expenses')}>View spending</button></section>
     </div>
-    <CashFlowChart data={data} today={today} navigate={navigate}/>
+    <CashFlowChart data={data} today={today} inspect={inspect}/>
     <section className="panel attention-panel">
       <h2>Needs attention</h2>
       {attention.length?<div className="attention-actions">
@@ -133,10 +135,10 @@ export function SpendingHome({data,period,setPeriod,account,setAccount,openEvent
   return <>
     <section className="panel spending-summary">
       <div className="section-controls">
-        <label>Month<input type="month" value={period} onChange={event=>{if(event.target.value){setPeriod(event.target.value);setLimit(20);}}}/></label>
+        <label>Month<input type="month" value={period.length>=7?period.slice(0,7):''} onChange={event=>{if(event.target.value){setPeriod(event.target.value);setLimit(20);}}}/></label>
         <label>Account<select value={account} onChange={event=>{setAccount(event.target.value);setLimit(20);}}><option value="">All accounts</option>{data.accounts.map(item=><option key={item.account} value={item.account}>{displayAccount(data,item.account)}</option>)}</select></label>
       </div>
-      <h2>Spent this month</h2><strong className="spending-total">{eur.format(spending)}</strong>
+      <h2>{period.length===10?'Spent on '+period:period.length===4?'Spent in '+period:'Spent this month'}</h2><strong className="spending-total">{eur.format(spending)}</strong>
       <div className="cash-flow-summary"><span>Income <strong>{eur.format(received)}</strong></span><span>Net cash flow <strong>{eur.format(received-spending)}</strong></span></div>
       {missing>0&&<p>{missing} entries need an exchange rate. Totals reflect available amounts.</p>}
       <div className="spending-actions">

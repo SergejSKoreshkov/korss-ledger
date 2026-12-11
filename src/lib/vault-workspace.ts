@@ -68,6 +68,7 @@ export type VaultWorkspace = {
   holdingsLinks?: Record<string,string>;
   bankAccounts?: Record<string,string>;
   accountValuations?: AccountValuation[];
+  datedValuations?:boolean;
   cashBalances?: CashBalance[];
   imports: ImportBatch[];
   identities: {key: string; fingerprint: string}[];
@@ -82,13 +83,13 @@ export type VaultWorkspace = {
   manual: (Event & {group?: string})[];
   history: {action: string; detail: unknown; createdAt: string}[];
   prices: {instrument: string; day: string; price: string; source: string}[];
-  marketSeries?: Record<string,{request:MarketRequest; fetchedAt:string; historyFetchedAt?:string; points:Omit<PricePoint,'key'>[]}>;
+  marketSeries?: Record<string,{request:MarketRequest; fetchedAt:string; historyFetchedAt?:string; historyStart?:string; points:Omit<PricePoint,'key'>[]}>;
   quotes: {assetKey: string; priceEur: string; provider: string; asOf: string; fetchedAt: string}[];
 };
 
 export function emptyWorkspace(): VaultWorkspace {
   return {
-    version: 1, imports: [], identities: [], rows: [], reviews: [], rates: [], accounts: [], categories: [],
+    version: 1, datedValuations:true, imports: [], identities: [], rows: [], reviews: [], rates: [], accounts: [], categories: [],
     rules: [], assets: [], settings: {...defaultSettings}, manual: [], history: [], prices: [], quotes: []
   };
 }
@@ -491,7 +492,23 @@ function statementPrices(events:Event[],fx:FxLookup):PricePoint[] {
   return [...prices.values()];
 }
 
-export function state(workspace: VaultWorkspace, year: number) {
+const snapshots=new WeakMap<VaultWorkspace,Map<number,ReturnType<typeof calculateState>>>();
+export function markSavedSnapshot(workspace:VaultWorkspace){
+  snapshots.set(workspace,new Map());
+  return workspace;
+}
+export function state(workspace:VaultWorkspace,year:number){
+  const cache=snapshots.get(workspace);
+  const day=taxDate(new Date().toISOString());
+  const key=Number(day.replaceAll('-',''))*10000+year;
+  const existing=cache?.get(key);
+  if(existing)return existing;
+  const result=calculateState(workspace,year);
+  if(cache&&cache.size>=3)cache.delete(cache.keys().next().value!);
+  cache?.set(key,result);
+  return result;
+}
+function calculateState(workspace: VaultWorkspace, year: number) {
   const {rows, reviews, rates, settings, rules} = workspace;
   const reviewMap = Object.fromEntries(reviews.map(item => [item.eventId, item]));
   const today=taxDate(new Date().toISOString());
@@ -510,17 +527,30 @@ export function state(workspace: VaultWorkspace, year: number) {
     ])
   ].filter(Boolean));
   const sourceRows=transferSourceRows(workspace);
-  const positionAccounts=new Set(events.filter(event=>event.rawKind!=='holdings-snapshot'&&event.legs.some(leg=>!leg.asset.startsWith('cash:'))).map(event=>event.account));
   const snapshotAccounts=workspace.accounts.filter(item=>item.account.includes(':holdings-')).map(item=>({
     account:item.account,name:item.displayName??item.account,target:workspace.holdingsLinks?.[item.account]??null
   }));
   const mappedSnapshotAccounts=new Set<string>();
-  for(const event of events){
+  const snapshotDifferences:{account:string;asset:string;day:string;computed:string;reported:string}[]=[];
+  const running=new Map<string,ReturnType<typeof D>>();
+  // A dated statement balance includes trades through the close of that day.
+  const snapshotOrder=!Object.keys(workspace.holdingsLinks??{}).length?[]:[...events].sort((a,b)=>taxDate(a.date).localeCompare(taxDate(b.date))||
+    Number(a.snapshotQuantity!==undefined)-Number(b.snapshotQuantity!==undefined)||a.date.localeCompare(b.date));
+  for(const event of snapshotOrder){
     const target=workspace.holdingsLinks?.[event.account];
-    if(event.rawKind!=='holdings-snapshot'||!target||!workspace.accounts.some(item=>item.account===target))continue;
-    mappedSnapshotAccounts.add(event.account);
-    event.account=target;
-    if(positionAccounts.has(target))event.legs=[];
+    if(event.snapshotQuantity!==undefined&&target&&workspace.accounts.some(item=>item.account===target)){
+      mappedSnapshotAccounts.add(event.account);
+      event.account=target;
+      const asset=event.assetClass+':'+event.symbol;
+      const computed=running.get(JSON.stringify([target,asset]));
+      const adjustment=D(event.snapshotQuantity).minus(computed??0);
+      if(computed&&!adjustment.isZero())snapshotDifferences.push({account:target,asset,day:taxDate(event.date),computed:computed.toFixed(),reported:event.snapshotQuantity});
+      event.legs=adjustment.isZero()?[]:[{asset,quantity:adjustment.toFixed()}];
+    }
+    for(const leg of event.legs){
+      const key=JSON.stringify([event.account,leg.asset]);
+      running.set(key,(running.get(key)??D(0)).plus(leg.quantity));
+    }
   }
   for(const event of events){
     if(event.rawKind==='bank-swedbank'&&!reviewMap[event.id]?.kind&&event.legs.length===1&&D(event.legs[0].quantity).lt(0)&&bankStatementCategory(event.description)){
@@ -651,7 +681,7 @@ export function state(workspace: VaultWorkspace, year: number) {
       stale: !!reference && /^(Yahoo Finance|CoinGecko|Kraken|Frankfurter)/.test(reference.source) && Date.parse(today)-Date.parse(reference.day)>4*86_400_000
     };
   });
-  const recorded = new Map((workspace.accountValuations??[]).map(item=>[item.account,item]));
+  const recorded = new Map((workspace.accountValuations??[]).filter(item=>item.recordedOn<=today).sort((a,b)=>a.recordedOn.localeCompare(b.recordedOn)).map(item=>[item.account,item]));
   const holdingsValue = new Map<string,ReturnType<typeof D>>();
   for (const holding of holdings) {
     if (holding.value===null) continue;
@@ -757,8 +787,8 @@ export function state(workspace: VaultWorkspace, year: number) {
   // Low-confidence and new-category suggestions come first so they get a look before Apply all.
   const aiReviewedCategories=[...aiReviewed.values()].sort((a,b)=>Number(a.confidence==='high')-Number(b.confidence==='high')||Number(b.proposed)-Number(a.proposed));
   return {
-    year, years: [...new Set(events.map(e => Number(e.date.slice(0,4))).concat(year))].sort((a,b) => b-a),
-    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    year, years: [...new Set(events.flatMap(e => [Number(taxDate(e.date).slice(0,4)),Number((e.receiptDay??taxDate(e.date)).slice(0,4))]).concat(year))].sort((a,b) => b-a),
+    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],customViews:workspace.customViews??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([

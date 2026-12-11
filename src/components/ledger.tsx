@@ -1,9 +1,10 @@
 'use client';
 
 import {useEffect, useState} from 'react';
-import {connectVault, type ClientVault} from '@/lib/vault-client';
+import type {ClientVault} from '@/lib/vault-client';
+import dynamic from 'next/dynamic';
 import {generatePrivateKey} from '@/lib/vault-crypto';
-import Workspace from './workspace';
+const Workspace=dynamic(()=>import('./workspace'),{loading:()=> <p role="status">Opening workspace…</p>});
 
 export default function Ledger() {
   const [vault, setVault] = useState<ClientVault>();
@@ -21,8 +22,31 @@ export default function Ledger() {
   useEffect(() => {
     if (!vault) return;
     const lock = () => vault.lock();
-    window.addEventListener('pagehide', lock);
-    return () => window.removeEventListener('pagehide', lock);
+    const idleMs=15*60_000;
+    let lastInput=Date.now();
+    const expire=()=>{if(Date.now()-lastInput>=idleMs){void vault.signOut().catch(lock);return true;}return false;};
+    let lastSent=lastInput;
+    const controller=new AbortController();
+    const activity=(event:Event)=>{
+      if(!event.isTrusted||expire())return;
+      lastInput=Date.now();
+      if(lastInput-lastSent<30000)return;
+      lastSent=lastInput;
+      void fetch('/api/auth/activity',{method:'POST',headers:{'X-Ledger-Account':vault.accountId()},signal:controller.signal})
+        .then(response=>{if(response.status===401&&!controller.signal.aborted)lock();}).catch(()=>{});
+    };
+    const interval=setInterval(expire,5_000);
+    const inputs=['pointerdown','keydown','wheel','touchstart'];
+    for(const input of inputs)window.addEventListener(input,activity,{passive:true});
+    document.addEventListener('visibilitychange',expire);
+    window.addEventListener('pagehide',lock);
+    return ()=>{
+      controller.abort();
+      clearInterval(interval);
+      for(const input of inputs)window.removeEventListener(input,activity);
+      document.removeEventListener('visibilitychange',expire);
+      window.removeEventListener('pagehide',lock);
+    };
   }, [vault]);
 
   if (vault) return <Workspace vault={vault}/>;
@@ -76,6 +100,7 @@ export default function Ledger() {
       setBusy(true);
       setError('');
       try {
+        const {connectVault}=await import('@/lib/vault-client');
         const session = await connectVault(privateKey, registering ? 'register' : 'login', () => setVault(undefined), registering && inviteRequired ? invite : undefined);
         setPrivateKey('');
         setRegistering(false);

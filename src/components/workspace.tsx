@@ -158,12 +158,13 @@ export default function Workspace({vault}:{vault:ClientVault}){
   setImportReceipt(receipt);
   const automatic=await vault.read(workspace=>workspace.categoryAiEnabled?(workspace.customViews??[]).filter(view=>view.autoAi).map(view=>view.id):[]);
   if(automatic.length)void (async()=>{
-   let failed=false;
+   let failed=false,suggested=0,reviewed=0;
    for(const id of automatic){
-    try{await analyzeCustomView(vault,id,dataYear,ids);}catch{failed=true;}
+    try{const result=await analyzeCustomView(vault,id,dataYear,ids);suggested+=result.suggested;reviewed+=result.reviewed;}catch{failed=true;}
    }
    await load();
-   if(failed)setError('Some custom view suggestions could not be generated. Try Analyze in Reports.');
+   if(failed)setError('Custom view analysis paused. Completed batches were saved. Resume in Reports.');
+   else setMessage('Custom views · '+suggested+' suggested · '+(reviewed-suggested)+' reviewed without a suggestion');
   })().catch(()=>setError('Custom view suggestions could not be refreshed.'));
   return {...result,fxUnavailable:fx.status==='rejected'};
  }
@@ -296,6 +297,10 @@ export default function Workspace({vault}:{vault:ClientVault}){
   setError('');
   try{
    const {text,name,type}=await vault.read(workspace=>createExport(workspace,path,year,quarter?Number(quarter):null));
+   if(path==='export/evidence'){
+     const evidence=JSON.parse(text);
+     if(!window.confirm('Download evidence for '+year+'? Includes '+evidence.events.length+' events, '+evidence.files.length+' source file references and '+evidence.decisions.length+' review decisions, including relevant earlier instrument history.'))return;
+   }
    const url=URL.createObjectURL(new Blob([text],{type:type+'; charset=utf-8'}));
    const link=document.createElement('a');
    link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -355,7 +360,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  </section>}
    {!data||data.year!==dataYear?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
    {tab==='overview'&&<>
-    <OverviewHome data={data} today={today} navigate={navTo} addCash={()=>setModal({type:'cash-balance',id:''})}/>
+    <OverviewHome inspect={selected=>{setPeriod(selected);setSpendingAccount('');navTo('expenses');}} data={data} today={today} navigate={navTo} addCash={()=>setModal({type:'cash-balance',id:''})}/>
     <details className="panel overview-details"><summary>Account balances and cash-flow detail</summary>
      <Balance detailOnly key={data.year} editBalance={account=>setModal({type:'cash-balance',id:account})} entry={entry}
       data={data} navigate={navTo} openEvent={openEvent}/>
@@ -365,7 +370,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
     changeCategory={(eventId,category)=>void confirmCategory({eventId,category,learn:true})}/>}
    {tab==='reports'&&<><CustomViews data={data} vault={vault} openEvent={openEvent} reload={load}/><ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/></>}
  {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} compare={()=>void showComparison()} save={(path,body)=>action(()=>api(path,body))}/>}
- {tab==='assets'&&<><div className="toolbar"><button type="button" disabled={busy} onClick={()=>void showComparison(portfolioAccount)}>Compare account values</button></div>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button><Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
+ {tab==='assets'&&<><div className="toolbar"><button type="button" disabled={busy} onClick={()=>void showComparison(portfolioAccount)}>Compare account values</button></div>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button> {data.snapshotDifferences.filter(item=>!portfolioAccount||portfolioAccount===item.account).map(item=><p className="notice" key={[item.account,item.asset,item.day].join('|')}>{item.day} · {item.asset} · Statement quantity {item.reported}, reconstructed {item.computed}. Using statement balance.</p>)}<Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
  {tab==='transactions'&&<>
  <section className="panel table-wrap"><table className="responsive-records">
  <thead><tr><th>Date</th><th>Transaction</th><th>Account</th><th>Category</th><th>Asset</th><th>Quantity</th><th>Amount</th><th>Status</th></tr></thead>

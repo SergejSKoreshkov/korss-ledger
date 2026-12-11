@@ -114,8 +114,9 @@ export function taxLedger(events: Event[],rates: FxValue[],method='FIFO',resolve
     }
    }
    if(e.basisEur!==undefined){cost=D(e.basisEur);warnings=warnings.filter(w=>!w.includes('acquisition')&&!w.includes('Insufficient'));}
-   const proceeds=exchange(e.gross,e.currency,day,resolveFx);warnings.push(...proceeds.warnings);
-   lines.push({eventId:e.id,date:day,symbol:e.symbol,type:e.assetClass==='crypto'?'crypto':'stock',proceeds:proceeds.value?.toFixed()??null,cost:cost?.toFixed()??null,gain:proceeds.value&&cost?proceeds.value.minus(cost).toFixed():null,warnings:[...new Set(warnings)],country:e.country||'LV'});
+   const receiptDay=e.receiptDay??day;
+   const proceeds=exchange(e.gross,e.currency,receiptDay,resolveFx);warnings.push(...proceeds.warnings);
+   lines.push({eventId:e.id,date:receiptDay,symbol:e.symbol,type:e.assetClass==='crypto'?'crypto':'stock',proceeds:proceeds.value?.toFixed()??null,cost:cost?.toFixed()??null,gain:proceeds.value&&cost?proceeds.value.minus(cost).toFixed():null,warnings:[...new Set(warnings)],country:e.country||'LV'});
   } else if(e.kind==='FEE'&&e.rawKind.startsWith('ledger-wallet:')) {
    consume(e,key,D(e.quantity));
   } else if(e.kind==='TRANSFER_OUT') {

@@ -184,12 +184,14 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const data=z.object({account:accountName,amountEur:z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/),recordedOn:z.iso.date(),source:z.string().trim().min(2).max(100)}).parse(input);
         if (!state(workspace,year).accounts.some(item=>item.account===data.account)) throw Error('Choose a tracked account.');
         const valuations=workspace.accountValuations??[];
-        replaceRecord(valuations,item=>item.account===data.account,data);
+        if(data.recordedOn>taxDate(new Date().toISOString()))throw Error('Choose today or an earlier date.');
+        replaceRecord(valuations,item=>item.account===data.account&&item.recordedOn===data.recordedOn,data);
         workspace.accountValuations=valuations;
         record(workspace,'account.valuation',data);
       } else if (path === 'account/valuation/remove') {
         const {account}=z.object({account:accountName}).parse(input);
-        workspace.accountValuations=(workspace.accountValuations??[]).filter(item=>item.account!==account);
+        const latest=state(workspace,year).accountValues.find(item=>item.account===account)?.savedReport;
+        workspace.accountValuations=workspace.accountValuations?.filter(item=>item!==latest);
         record(workspace,'account.valuation.remove',{account});
       } else if (path === 'review/group') {
         const data = z.object({key:z.string().max(1000),count:z.number().int().positive(),version:reviewDigest.optional(),
@@ -511,7 +513,7 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, ran
     growth: [...held].sort().map(key => {
       const instrument=points.filter(point=>point.key===key);
       const closes=instrument.filter(point=>!point.source.startsWith('Statement '));
-      return {key,change:priceGrowth(closes,first,end)??priceGrowth(instrument,first,end)};
+      return {key,firstObservation:instrument.reduce<string|null>((first,point)=>!first||point.day<first?point.day:first,null),change:priceGrowth(closes,first,end)??priceGrowth(instrument,first,end)};
     })
   };
 }
@@ -547,11 +549,24 @@ export function createExport(workspace: VaultWorkspace, path: string, year: numb
     return {text:csv(months),name:'cash-flow-'+year+'.csv',type:'text/csv'};
   }
   if (path === 'export/evidence') {
-    const files = workspace.imports.filter(item => item.status === 'committed').map(({filename, sha256, scope}) => ({filename, sha256, scope}));
-    const {tax: report, accounts, rates, events} = current;
+    const report=current.tax;
+    const relevantIds=new Set([...report.lines,...report.income,...report.warnings].map(row=>row.eventId));
+    const selected=current.events.filter(event=>relevantIds.has(event.id)||(event.receiptDay??taxDate(event.date)).startsWith(String(year)));
+    const ids=new Set(selected.map(event=>event.id));
+    const instruments=new Set(selected.filter(event=>event.kind==='SELL').map(event=>JSON.stringify([event.account,event.assetClass,event.symbol])));
+    const events=current.events.filter(event=>ids.has(event.id)||(taxDate(event.date)<String(year)&&
+      instruments.has(JSON.stringify([event.account,event.assetClass,event.symbol]))));
+    const sources=new Set(events.flatMap(event=>event.sourceIds));
+    const batchIds=new Set(workspace.rows.filter(row=>sources.has(row.fingerprint)).map(row=>row.batchId));
+    const files=workspace.imports.filter(batch=>batchIds.has(batch.id)).map(({filename,sha256,scope})=>({filename,sha256,scope}));
+    const eventIds=new Set(events.map(event=>event.id));
+    const accountsUsed=new Set([...events.map(event=>event.account),...report.accounts.map(item=>item.account)]);
+    const accounts=current.accounts.filter(item=>accountsUsed.has(item.account));
+    const decisions=workspace.reviews.filter(item=>eventIds.has(item.eventId));
+    const ratesUsed=new Set(events.map(event=>(event.receiptDay??taxDate(event.date))+'|'+event.currency));
+    const rates=current.rates.filter(rate=>ratesUsed.has(rate.date+'|'+rate.currency));
     return {
-      text: JSON.stringify({generated: new Date().toISOString(), year, report, accounts, rates, decisions: workspace.reviews,
-        history: workspace.history, files, events: events.filter(event => Number(event.date.slice(0, 4)) <= year)}, null, 2),
+      text: JSON.stringify({generated:new Date().toISOString(),year,report,accounts,rates,decisions,files,events},null,2),
       name: 'tax-evidence-' + year + '.json', type: 'application/json'
     };
   }

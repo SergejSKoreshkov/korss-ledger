@@ -6,7 +6,7 @@ export const marketRequest=z.strictObject({
  provider:z.enum(['yahoo','coingecko','fx']),
  symbol:z.string().regex(/^[A-Za-z0-9.^=-]{1,48}$/),
  currency:z.string().regex(/^[A-Z]{3}$/),
- history:z.literal('all').optional()
+ history:z.literal('all').optional(),start:z.iso.date().min(10).optional()
 });
 export type MarketRequest=z.infer<typeof marketRequest>;
 type Observation=Omit<PricePoint,'key'>;
