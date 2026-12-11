@@ -117,7 +117,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
   if(activeDataYear.current===requestedYear)setData(next);
  };
  const lookup=useAssetLookup(vault,data,tab==='assets'||tab==='transactions'||tab==='taxes');
- const marketStatus=useMarketSync(vault,data,tab==='assets'||tab==='overview',load,tab==='assets'&&portfolioRange==='all');
+ const marketStatus=useMarketSync(vault,data,tab==='assets'||tab==='overview'||data?.backgroundMarketPrices===true,load,tab==='assets'&&portfolioRange==='all');
  useEffect(()=>{
   const restore=()=>{setTab(workspaceView());setMenu(false);setModal(null);};
   restore();
@@ -496,6 +496,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
    },path.startsWith('review/ai-approve')?'AI-reviewed tax decisions approved':'Saved')}/>}
  </>}
  {tab==='settings'&&<>
+ <section className="panel"><h2>Market prices</h2>
+  <label><input type="checkbox" checked={data.backgroundMarketPrices} disabled={busy}
+    onChange={event=>void action(()=>api('market/background-preference',{enabled:event.target.checked}))}/> Refresh my instruments while signed out</label>
+  <p>Ledger adds market identifiers and starting years to a shared price catalog. The catalog contains no account links, balances, or trades. Turning this off stops new requests from this workspace. Shared price history remains available.</p>
+ </section>
  <section className="panel"><h2>Appearance</h2><div className="section-controls"><label>Theme<select value={dark?'dark':'light'} disabled={busy}
  onChange={event=>{const theme=event.target.value as 'dark'|'light';void action(()=>vault.update(workspace=>{workspace.theme=theme;}));}}><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <label>Start page<select value={startPage} onChange={event=>{const value=event.target.value;setStartPage(value);if(value)localStorage.setItem('korss-start',value);else localStorage.removeItem('korss-start');}}>

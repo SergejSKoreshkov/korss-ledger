@@ -1,8 +1,9 @@
 import {customViewAiInput,suggestCustomView} from '@/lib/custom-views-ai';
 import {NextRequest, NextResponse} from 'next/server';
 import {z} from 'zod';
+import {refreshSharedMarkets,sharedMarket} from '@/lib/shared-market';
 import {marketRequest} from '@/lib/market-feeds';
-import {fetchMarket,fetchMarketIdentities} from '@/lib/market-provider';
+import {fetchMarketIdentities} from '@/lib/market-provider';
 import {categoryAiRequest,openAiApiKey,OpenAiKeyRejected,requestCategorySuggestions} from '@/lib/category-ai';
 import {statementAiInput,suggestStatementProfile} from '@/lib/statement-profile-ai';
 import {taxAiRequest,suggestTaxReviews} from '@/lib/tax-review-ai';
@@ -60,6 +61,14 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
   const path = (await context.params).path.join('/');
   try {
     if (request.method !== 'GET' && !sameOrigin(request)) return json({error: 'Invalid request origin.'}, 403);
+    if(path==='cron/market-prices'&&request.method==='GET'){
+      const secret=process.env.CRON_SECRET;
+      if(!secret)return json({error:'Market refresh is not configured.'},503);
+      const expected=Buffer.from('Bearer '+secret);
+      const provided=Buffer.from(request.headers.get('authorization')??'');
+      if(expected.length!==provided.length||!timingSafeEqual(expected,provided))return json({error:'Unauthorized.'},401);
+      return json(await refreshSharedMarkets());
+    }
     if (path === 'auth/config' && request.method === 'GET') return json({inviteRequired: !!inviteCode()});
     if (path === 'auth/challenge' && request.method === 'POST') {
       const input = challenge.parse(await request.json());
@@ -105,8 +114,13 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       const bytes=await readCiphertext(request,4096);
       if(!bytes)return json({error:'Invalid price request.'},400);
       const inputs=z.array(marketRequest).min(1).max(4).parse(JSON.parse(new TextDecoder().decode(bytes)));
+      const enroll=request.headers.get('X-Ledger-Background-Prices')==='1';
+      const allowEnrollment=()=>takeRateLimits([
+        {key:'market-enroll:'+owner,max:60,seconds:86400},
+        {key:'market-enroll-global',max:240,seconds:86400}
+      ]);
       return json(await Promise.all(inputs.map(async input=>{
-        try{return {points:await fetchMarket(input)};}
+        try{return await sharedMarket(input,enroll,allowEnrollment);}
         catch{return {points:[],unavailable:true};}
       })));
     }

@@ -56,6 +56,7 @@ export type VaultWorkspace = {
   spendingCategories?: string[];
   incomeCategories?: string[];
   categoryAiEnabled?:boolean;
+  backgroundMarketPrices?:boolean;
   categoryOpenAiKey?:string;
   statementProfiles?:StatementProfile[];
   customViews?:CustomView[];
@@ -789,7 +790,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   return {
     year, years: [...new Set(events.flatMap(e => [Number(taxDate(e.date).slice(0,4)),Number((e.receiptDay??taxDate(e.date)).slice(0,4))]).concat(year))].sort((a,b) => b-a),
     events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
-    categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
+    categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,backgroundMarketPrices:workspace.backgroundMarketPrices===true,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],customViews:workspace.customViews??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([
       taxAiReviewed.map(item=>item.id),taxAiEvidence.map(item=>[item.id,item.focus])

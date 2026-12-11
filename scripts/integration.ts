@@ -291,6 +291,61 @@ async function main() {
     assert.equal((await request('auth/activity','POST',restored)).status,401);
     assert.equal((await request('vault','GET',restored)).status,401);
 
+    const {sharedMarket,refreshSharedMarkets}=await import('../src/lib/shared-market');
+    const {marketToday}=await import('../src/lib/market-feeds');
+    const day=marketToday();
+    const instrument={provider:'yahoo',symbol:'SYNTHETIC',currency:'EUR',history:'all',start:'2020-06-11'} as const;
+    const points=[{day:'2020-06-12',price:'12',source:'Synthetic feed'},{day,price:'15',source:'Synthetic feed'}];
+    const deny=async()=>false;
+    assert.equal((await sharedMarket(instrument,true,deny)).unavailable,true);
+    assert.equal(await db.sharedMarketSeries.count(),0);
+    const foreground=await sharedMarket(instrument,false,deny,async()=>points);
+    assert.deepEqual(foreground.points,points);
+    assert.equal(await db.sharedMarketSeries.count(),0);
+
+    let release!:()=>void;
+    let fetching!:()=>void;
+    const startedFetch=new Promise<void>(resolve=>{fetching=resolve;});
+    const hold=new Promise<void>(resolve=>{release=resolve;});
+    const firstFetch=sharedMarket(instrument,true,async()=>true,async input=>{
+      fetching();
+      assert.equal(input.start,'2020-01-01');
+      await hold;
+      return points;
+    });
+    await startedFetch;
+    const pending=await sharedMarket(instrument,true,deny,async()=>assert.fail('Duplicate provider request'));
+    assert.equal(pending.pending,true);
+    release();
+    assert.deepEqual((await firstFetch).points,points);
+    assert.equal(await db.sharedMarketSeries.count(),1);
+
+    await db.sharedMarketSeries.updateMany({data:{nextRun:new Date(0)}});
+    const failed=await refreshSharedMarkets(async input=>{
+      if(input.symbol===instrument.symbol)throw Error('Temporary outage');
+      return points;
+    });
+    assert.equal(failed.failed,1);
+    assert.ok(failed.updated>0);
+    const sharedKey={provider:instrument.provider,symbol:instrument.symbol,currency:instrument.currency};
+    const storedPrice=await db.sharedMarketSeries.findUniqueOrThrow({where:{provider_symbol_currency:sharedKey}});
+    assert.deepEqual(storedPrice.points,points);
+    await db.sharedMarketSeries.updateMany({where:sharedKey,data:{nextRun:new Date(0)}});
+    const recovered=await refreshSharedMarkets(async()=>[{day,price:'17',source:'Synthetic feed'}]);
+    assert.equal(recovered.updated,1);
+    const refreshed=await sharedMarket(instrument,false,deny,async()=>assert.fail('Fresh cache was not reused'));
+    assert.deepEqual(refreshed.points,[points[0],{...points[1],price:'17'}]);
+
+    const priorSecret=process.env.CRON_SECRET;
+    process.env.CRON_SECRET='integration-market-refresh';
+    try{
+      assert.equal((await request('cron/market-prices','GET')).status,401);
+      assert.equal((await request('cron/market-prices','GET',{authorization:'Bearer integration-market-refresh'})).status,200);
+    }finally{
+      if(priorSecret===undefined)delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET=priorSecret;
+    }
+
     await db.$disconnect();
     console.log('PASS PostgreSQL migrations, private-key authentication, replay rejection, account isolation, encrypted multipart persistence, plaintext table removal and import reconciliation.');
   } finally {
