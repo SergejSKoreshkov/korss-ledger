@@ -362,6 +362,8 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         if(identity&&learn&&!lowConfidence&&budgetCategory(event,{},workspace.rules)===selected){
           workspace.categories=workspace.categories.filter(item=>item.eventId!==eventId);
         }else replaceRecord(workspace.categories,item=>item.eventId===eventId,{eventId,category:selected});
+      } else if(path==='market/background-preference'){
+        workspace.backgroundMarketPrices=z.strictObject({enabled:z.boolean()}).parse(input).enabled;
       } else if(path==='categories/ai-preference'){
         workspace.categoryAiEnabled=z.strictObject({enabled:z.boolean()}).parse(input).enabled;
       } else if(path==='categories/ai-key'){

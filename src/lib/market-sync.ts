@@ -47,7 +47,8 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
  const [round,setRound]=useState(0);
  const updated=useRef(onUpdate);
  useEffect(()=>{updated.current=onUpdate;},[onUpdate]);
- const planned=useMemo(()=>data&&enabled?JSON.stringify(planMarkets(data,allHistory)):'',[data,enabled,allHistory]);
+ const background=data?.backgroundMarketPrices===true;
+ const planned=useMemo(()=>data&&enabled?JSON.stringify(planMarkets(data,allHistory||background)):'',[data,enabled,allHistory,background]);
  useEffect(()=>{
    if(!enabled)return;
    const timer=setInterval(()=>setRound(n=>n+1),30*60_000);
@@ -63,19 +64,19 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
      signal.throwIfAborted();
      const needs=plan.flatMap<Plan>(({key,request})=>{
        const item=cached[key];
-       if(!item||!same(item.request,request))return [{key,request}];
+       if(background||!item||!same(item.request,request))return [{key,request}];
        if(request.history==='all'&&(request.start&&(item.historyStart??'9999')>request.start||!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
        if(Date.now()-Date.parse(item.fetchedAt)<30*60_000)return [];
        const {history:_,start:__,...recent}=request;
        return [{key,request:recent}];
      });
-     const fetched:Record<string,Series>={};let unavailable=0;
+     const fetched:Record<string,Series>={};let unavailable=0,pending=0;
      if(needs.length)setReport('Updating market prices…');
      for(let i=0;i<needs.length;i+=4){
        const group=needs.slice(i,i+4);
-       let results:{points:Series['points']}[];
+       let results:{points:Series['points'];fetchedAt?:string;historyStart?:string;pending?:boolean;unavailable?:boolean}[];
        try{
-         const response=await fetch('/api/market/prices',{method:'POST',signal,headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId()},body:JSON.stringify(group.map(x=>x.request))});
+         const response=await fetch('/api/market/prices',{method:'POST',signal,headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(background?{'X-Ledger-Background-Prices':'1'}:{})},body:JSON.stringify(group.map(x=>x.request))});
          if(!response.ok)throw Error('Market prices unavailable');
          results=await response.json();
        }catch{
@@ -84,12 +85,16 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
          continue;
        }
        for(const [index,{key,request}] of group.entries()){
-         const points=results[index]?.points;
-         if(points?.length){
-           const fetchedAt=new Date().toISOString();
-           fetched[key]={request,fetchedAt,points,...(request.history==='all'?{historyFetchedAt:fetchedAt,historyStart:request.start}:{})};
-         }
-         else unavailable++;
+         const result=results[index];
+         if(result?.pending)pending++;
+         if(!result||result.unavailable||(!result.points.length&&!result.pending))unavailable++;
+         if(!result?.points.length)continue;
+         const fetchedAt=result.fetchedAt??new Date().toISOString();
+         const previous=cached[key];
+         if(previous&&same(previous.request,request)&&previous.fetchedAt>=fetchedAt)continue;
+         fetched[key]={request,fetchedAt,points:result.points,
+           ...(request.history==='all'&&!result.pending?{historyFetchedAt:fetchedAt,historyStart:result.historyStart??request.start}:{})};
+
        }
      }
      signal.throwIfAborted();
@@ -112,10 +117,10 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
        });
        if(!signal.aborted)await updated.current();
      }
-     if(!signal.aborted)setReport([unavailable?unavailable+' market feeds unavailable':null,unmapped?unmapped+' instruments without a feed mapping':null].filter(Boolean).join(' · '));
+     if(!signal.aborted)setReport([pending?pending+' price histories queued':null,unavailable?unavailable+' market feeds unavailable':null,unmapped?unmapped+' instruments without a feed mapping':null].filter(Boolean).join(' · '));
    }
    void sync().catch(()=>{if(!signal.aborted)setReport('Market prices could not be refreshed. Showing saved prices.');});
    return ()=>controller.abort();
- },[vault,planned,round]);
+ },[vault,planned,round,background]);
  return report;
 }

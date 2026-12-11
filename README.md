@@ -60,3 +60,9 @@ Use the Balance category shortcuts for everyday entries and Portfolio for dated 
 [Connect a desktop AI assistant with granular MCP permissions](docs/mcp.md)
 
 [Connect ChatGPT to the hosted MCP endpoint](docs/mcp.md#connect-chatgpt)
+
+### Background market prices
+
+Set a random `CRON_SECRET` in the Vercel Production environment before deploying. Vercel calls `GET /api/cron/market-prices` daily at 03:20 UTC using this bearer credential. A self-hosted deployment can schedule the same request. The job maintains a shared catalog of public instruments, including FX, and retries failed feeds.
+
+Under **Settings → Market prices**, a user can add the instruments used by their workspace to that catalog for refresh and historical backfill while signed out. The job stores public feed identifiers, start years, and provider prices without account links. The browser combines shared observations with the encrypted ledger. Statement and manual prices retain priority on their recorded dates. Coverage depends on the provider's available history.

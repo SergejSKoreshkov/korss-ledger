@@ -103,3 +103,20 @@ model VaultBlock {
   @@id([publicKey,id])
   @@index([publicKey,revision],map:"VaultBlock_owner_revision")
 }
+
+model SharedMarketSeries {
+  provider       String
+  symbol         String
+  currency       String
+  requestedFrom  String
+  fetchedFrom    String?
+  historyAt      DateTime?
+  updatedAt      DateTime?
+  nextRun        DateTime @default(now())
+  leaseUntil     DateTime?
+  failures       Int      @default(0)
+  points         Json     @default("[]")
+
+  @@id([provider, symbol, currency])
+  @@index([nextRun])
+}
