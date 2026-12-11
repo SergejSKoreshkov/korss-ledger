@@ -231,6 +231,7 @@ export function budgetCategory(event:Event,overrides:Record<string,string>,rules
  const direction=budgetDirection(event);
  if(!direction)return null;
  return overrides[event.id]||(event.kind==='DIVIDEND'?'Dividends':matchCategory(event.description,rules,direction))||
+   (direction==='spending'&&event.rawKind==='revolut-personal-fee'?'Fees':null)||
    (direction==='spending'&&event.rawKind==='bank-swedbank'?bankStatementCategory(event.description):null);
 }
 export function expenseSummary(events:Event[],year:number,overrides:Record<string,string>,rules:CategoryRule[]) {

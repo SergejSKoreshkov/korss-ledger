@@ -2,15 +2,17 @@ import {parse} from 'csv-parse/sync';
 import {read,utils} from 'xlsx';
 import {z} from 'zod';
 import {D} from './money';
+import {revolutPersonalFields} from './bank-import';
 
 export const statementInput=z.enum(['csv','xls','xlsx','json']);
-const target=z.enum(['bank-csv','bank-swedbank','ledger-wallet','cdc-crypto','cdc-cash','cdc-card']);
+const target=z.enum(['bank-csv','bank-swedbank','bank-revolut','ledger-wallet','cdc-crypto','cdc-cash','cdc-card']);
 const delimiter=z.enum([',',';','\t','|']);
 export const bankFields=['Date','Description','Amount','Debit','Credit','Direction','Currency','Account','Reference','Kind','Merchant','Counterparty Account'];
 const swedbankFields=['Klienta konts','Ieraksta tips','Datums','Saņēmējs/Maksātājs','Informācija saņēmējam','Summa','Valūta','Debets/Kredīts','Arhīva kods','Maksājuma veids','References numurs','Refernces numurs','Dokumenta numurs','Saņēmēja/Maksātāja konts'];
+
 const walletFields=['Operation Date','Status','Currency Ticker','Operation Type','Operation Amount','Operation Fees','Operation Hash','Account Name','Account xpub','Countervalue Ticker','Countervalue at Operation Date','Countervalue at CSV Export'];
 const cryptoFields=['Timestamp (UTC)','Transaction Description','Currency','Amount','To Currency','To Amount','Native Currency','Native Amount','Native Amount (in USD)','Transaction Kind','Transaction Hash'];
-export const fieldsFor=(format:z.infer<typeof target>)=>format==='bank-csv'?bankFields:format==='bank-swedbank'?swedbankFields:format==='ledger-wallet'?walletFields:cryptoFields;
+export const fieldsFor=(format:z.infer<typeof target>)=>format==='bank-csv'?bankFields:format==='bank-swedbank'?swedbankFields:format==='bank-revolut'?revolutPersonalFields:format==='ledger-wallet'?walletFields:cryptoFields;
 export const dateStyle=z.enum(['iso','dmy','mdy']);
 export const amountStyle=z.enum(['signed','direction','split']);
 export const importMapping=z.strictObject({
@@ -35,6 +37,7 @@ export const baseProfile={name:'',target:'bank-csv',input:'csv',delimiter:null,h
 const builtin=(id:string,name:string,target:ProfileConfig['target'],headers:string[],filenamePrefix=''):StatementProfile=>
  ({...baseProfile,id,version:1,name,target,headers,filenamePrefix,mapping:{...defaults,fields:fieldsFor(target).map(field=>({field,column:field}))}});
 export const builtinStatementProfiles=[
+ builtin('revolut-personal','Revolut Personal','bank-revolut',revolutPersonalFields),
  builtin('swedbank','Swedbank','bank-swedbank',swedbankFields.slice(0,10)),
  builtin('ledger-wallet','Ledger Wallet','ledger-wallet',walletFields.slice(0,8)),
  builtin('crypto-wallet','Crypto.com Wallet','cdc-crypto',['Timestamp (UTC)','Transaction Kind'],'crypto_'),

@@ -88,6 +88,11 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
  // Match reciprocal account evidence first so unrelated payments of the same size cannot compete.
  pairUnique(cash,(out,into)=>closeInTime(out,into)&&!!out.accountNumber&&!!into.accountNumber&&
   out.accountNumber!==into.accountNumber&&out.peer===into.accountNumber&&into.peer===out.accountNumber,classifyCash);
+ // The bank's masked Revolut card charge and Revolut's funding entry
+ // are complementary evidence. Unique matching leaves ambiguous repeats open.
+ pairUnique(cash,(out,into)=>closeInTime(out,into)&&out.row?.format==='bank-swedbank'&&
+  maskedRevolutTopUp.test(out.event.description)&&into.row?.format==='bank-revolut'&&
+  into.row.data.ProviderType==='topup',classifyCash);
  pairUnique(cash,(out,into)=>{
   if(!closeInTime(out,into))return false;
   if((out.row?.format==='cdc-cash'||out.row?.format==='cdc-crypto')&&into.row?.format==='cdc-card')return out.row.scope===into.row.scope;
@@ -103,7 +108,8 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
  pairByReference(events,rows,reviews);
  // Indistinguishable repeats between the same two accounts would otherwise stay as half-transfers.
  pairInterchangeable(cash,(out,into)=>closeInTime(out,into)&&!!out.accountNumber&&!!into.accountNumber&&out.accountNumber!==into.accountNumber&&
-  counterpartiesAgree(out,into)&&out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL',classifyCash);
+  counterpartiesAgree(out,into)&&out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL'&&
+  (out.row?.format!=='bank-revolut'&&into.row?.format!=='bank-revolut'||!!out.reference&&out.reference===into.reference),classifyCash);
  pairInterchangeable(manual,()=>true,linkTransfer);
 }
 

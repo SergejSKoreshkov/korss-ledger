@@ -1139,3 +1139,25 @@ test('older vaults restore surviving valuation history without reviving removed 
  const restored=hydrateWorkspace(persistWorkspace(workspace));
  assert.deepEqual(restored.accountValuations,[second,last]);
 });
+
+test('imports Revolut Personal balances and pairs savings across separate overlapping exports',()=>{
+ const {workspace,add}=fixture();
+ const header='Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance\n';
+ const transfer='Transfer,Current,2026-03-02 12:00:00,2026-03-02 12:00:00,Synthetic reserve,-25,0,EUR,COMPLETED,75\n';
+ const spending='Card Payment,Current,2026-03-02 14:00:00,2026-03-02 14:00:00,Synthetic shop,-10,0.5,EUR,COMPLETED,64.5\n';
+ const pending='Card Payment,Current,2026-03-02 16:00:00,,Synthetic pending,-7,0,EUR,PENDING,\n';
+ const savings='Transfer,Savings,2026-03-02 12:00:00,2026-03-02 12:00:00,Synthetic reserve,25,0,EUR,COMPLETED,25\n';
+ const first=add('download.csv',header+transfer+spending+pending);
+ assert.equal(first.preview.profileName,'Revolut Personal');
+ assert.match(first.preview.warnings!.join(' '),/1 Revolut entries skipped/);
+ add('overlap.csv',header+transfer+savings);
+ const result=state(workspace,2026);
+ assert.equal(result.events.length,3);
+ assert.equal(result.events.filter(event=>event.transfer?.peerId).length,2);
+ assert.equal(result.expenses.total,'10.50');
+ assert.equal(result.income.total,'0.00');
+ for(const [name,value] of [['Revolut Current','64.50'],['Revolut Savings','25.00']]){
+  const account=result.accounts.find(item=>item.displayName===name);
+  assert.equal(result.accountValues.find(item=>item.account===account?.account)?.amountEur,value);
+ }
+});
