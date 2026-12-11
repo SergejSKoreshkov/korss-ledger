@@ -1,4 +1,4 @@
-import {D} from './money';
+import {D,dateText} from './money';
 import type {Row} from './types';
 
 export function xmlObject(value: unknown): Record<string, unknown> {
@@ -53,6 +53,71 @@ export function bankCsv(columns: string[][]): Row[] | null {
     const get = (key: string) => entry[keys.indexOf(key)]?.trim() ?? '';
     return bankRow(get('date'), get('amount'), get('currency'), get('description'), get('account'), get('reference'), get('kind').toLowerCase(),get('counterparty account'),get('merchant')||get('counterparty name'));
   });
+}
+
+export const revolutPersonalFields=['Type','Product','Started Date','Completed Date','Description','Amount','Fee','Currency','State','Balance'];
+
+export function revolutPersonalCsv([header,...entries]:string[][],scope:string,hash:(input:string)=>string) {
+  if(revolutPersonalFields.some(column=>!header.includes(column)))throw Error('Map all required Revolut Personal columns.');
+  const transactions:{data:Row;line:number}[]=[];
+  const snapshots=new Map<string,BankBalance>();
+  const ownTransfers=new Map<string,Row[]>();
+  let skipped=0;
+  let unknownTypes=0;
+  const accountForProduct=(product:string)=>'REVOLUT-PERSONAL:'+scope+':'+product.toUpperCase();
+  for(const [index,entry] of entries.entries()){
+    if(entry.length!==header.length)throw Error('Revolut Personal row '+(index+2)+' does not match the header.');
+    const get=(column:string)=>entry[header.indexOf(column)].trim();
+    if(get('State').toUpperCase()!=='COMPLETED'){skipped++;continue;}
+    const product=get('Product');
+    const type=get('Type').toLowerCase();
+    const started=get('Started Date');
+    const completed=get('Completed Date');
+    const description=get('Description');
+    const currency=get('Currency').toUpperCase();
+    const amountText=get('Amount'),feeText=get('Fee'),balanceText=get('Balance');
+    const number=/^[+-]?\d+(?:\.\d+)?$/;
+    if(!product||!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.test(completed)||
+      !number.test(amountText)||!number.test(feeText)||!number.test(balanceText)||D(feeText).lt(0)){
+      throw Error('Invalid completed Revolut Personal row '+(index+2)+'. Check booking time, amount, fee and balance.');
+    }
+    const bookedAt=dateText(completed.replace(' ','T')+(/[Zz]|[+-]\d{2}:\d{2}$/.test(completed)?'':'Z'));
+    const amount=D(amountText),fee=D(feeText);
+    const savingsTransfer=type==='transfer'&&(product.toLowerCase()==='savings'||/^(?:to|from) (?:pocket|savings)\b/i.test(description));
+    const internal=savingsTransfer||['topup','exchange'].includes(type);
+    const kind=internal?'transfer':type==='refund'||type==='card refund'||type==='card payment'&&amount.gt(0)?'refund':'';
+    if(!['transfer','topup','exchange','fee','charge','card payment','refund','card refund','atm','cash withdrawal','interest'].includes(type))unknownTypes++;
+    const account=accountForProduct(product);
+    const merchant=type==='card payment'||kind==='refund'?description:'';
+    const net=internal?amount:amount.minus(fee);
+    const transferKey=JSON.stringify([scope,started,description,currency,amount.abs().toFixed()]);
+    const reference=type==='transfer'?'revolut-'+hash(transferKey):'';
+    const row=bankRow(completed,net.toFixed(),currency,description,account,reference,kind,'',merchant);
+    Object.assign(row,{Account:account,BookedAt:bookedAt,StartedAt:started,Product:product,ProviderType:type,ProviderFee:fee.toFixed()});
+    transactions.push({data:row,line:index+2});
+    if(type==='transfer'){
+      const group=ownTransfers.get(transferKey)??[];
+      group.push(row);
+      ownTransfers.set(transferKey,group);
+    }
+    const key=JSON.stringify([account,currency]);
+    if((snapshots.get(key)?.bookedAt??'')<=bookedAt){
+      snapshots.set(key,{account,currency,date:row.Date,bookedAt,amount:D(balanceText).toFixed(),position:'closing'});
+    }
+  }
+  for(const group of ownTransfers.values()){
+    const out=group.find(row=>D(row.Amount).lt(0));
+    const incoming=group.find(row=>D(row.Amount).gt(0));
+    if(group.length!==2||!out||!incoming||out.Account===incoming.Account||
+      out.Product.toLowerCase()!=='savings'&&incoming.Product.toLowerCase()!=='savings')continue;
+    out.Kind=incoming.Kind='transfer';
+    out.CounterpartyAccount=incoming.Account;
+    incoming.CounterpartyAccount=out.Account;
+  }
+  const warnings=[];
+  if(skipped)warnings.push(skipped+' Revolut entries skipped because they were pending, reverted, or otherwise incomplete.');
+  if(unknownTypes)warnings.push(unknownTypes+' completed Revolut entries used an unfamiliar transaction type. Review their spending or income classification.');
+  return {transactions,bankBalances:[...snapshots.values()],warnings};
 }
 
 export function bankXml(document: Record<string, unknown>): Row[] | null {
@@ -113,7 +178,7 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
   });
 }
 
-export type BankBalance = {account:string;currency:string;date:string;amount:string;position:'opening'|'closing'};
+export type BankBalance = {account:string;currency:string;date:string;bookedAt?:string;amount:string;position:'opening'|'closing'};
 
 export function swedbankCsv(columns:string[][]) {
   const [header,...entries] = columns;

@@ -135,7 +135,7 @@ function bankSnapshots(workspace:VaultWorkspace) {
       const ledgerAccount=trackedBankAccount(workspace,batch.scope,entry.account);
       const key=ledgerAccount+'|'+entry.currency;
       const previous=snapshots.get(key);
-      if(!previous||entry.date>previous.date||entry.date===previous.date&&entry.position==='closing'){
+      if(!previous||entry.date>previous.date||entry.date===previous.date&&entry.position==='closing'&&(entry.bookedAt??'')>=(previous.bookedAt??'')){
         snapshots.set(key,{...entry,ledgerAccount});
       }
     }
@@ -399,6 +399,12 @@ export function rebuildRows(workspace: VaultWorkspace) {
   const catalog = discover(normalized);
   const snapshots=workspace.rows.filter(row=>row.format==='holdings-snapshot');
   const accountNames=new Map(snapshots.map(row=>[holdingsAccount(row,hash),row.data.Account]));
+  for(const row of workspace.rows){
+    if(row.format!=='bank-revolut')continue;
+    const account=trackedBankAccount(workspace,row.scope,row.data.Account);
+    const label='Revolut '+row.data.Product;
+    accountNames.set(account,row.scope==='main'?label:row.scope+' · '+label);
+  }
   const assetNames=new Map(snapshots.map(row=>[row.data['Asset Class']+':'+row.data.Instrument,row.data.Name]));
   for (const account of new Set([...catalog.accounts,...bankSnapshots(workspace).map(item=>item.ledgerAccount)])) {
     if (!workspace.accounts.some(item => item.account === account)) workspace.accounts.push({...defaultAccount(account),displayName:accountNames.get(account)??null});
@@ -518,7 +524,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   let events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>({...event}))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
-  for(const event of events){const target=bankTargets.get(event.id);if(target)event.account=target;}
+  for(const event of events){const target=bankTargets.get(event.sourceIds[0]??event.id);if(target)event.account=target;}
   const ownedAccounts=new Set([
     ...rows.filter(row=>row.format.startsWith('bank-')).map(row=>row.data.Account),
     ...workspace.imports.filter(batch=>batch.status==='committed').flatMap(batch=>[
@@ -564,7 +570,8 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   reconcileBrokerFunding(events,reviewMap);
   const bankInvestments=reconcileBankInvestments(events,reviewMap);
   const excludedTransfers=new Set([...bankInvestments.map(item=>item.event.id),
-    ...events.filter(event=>event.rawKind==='bank-swedbank'&&!!bankStatementCategory(event.description)).map(event=>event.id)]);
+    ...events.filter(event=>event.rawKind==='bank-swedbank'&&!!bankStatementCategory(event.description)||
+      event.rawKind==='bank-revolut'&&sourceRows.get(event.id)?.data.ProviderType==='exchange').map(event=>event.id)]);
   if(workspace.transferRules){
     const tracked=new Set([...workspace.accounts.map(item=>item.account),...events.map(event=>event.account)]);
     const availableRules=Object.fromEntries(Object.entries(workspace.transferRules).filter(([,rule])=>tracked.has(rule.target)));
@@ -644,7 +651,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
     for(const event of events){
       if(event.account!==account)continue;
       const day=taxDate(event.date);
-      if(day<balance.date||day===balance.date&&balance.position==='closing')continue;
+      if(balance.bookedAt?event.date<=balance.bookedAt:day<balance.date||day===balance.date&&balance.position==='closing')continue;
       for(const leg of event.legs)if(leg.asset===key)quantity=quantity.plus(leg.quantity);
     }
     positionMap.set(account+'|'+key,{account,key,quantity:quantity.toFixed(),warning:null});

@@ -19,7 +19,7 @@ function bankEvent(row: SourceRow): Event {
  const memo=item.Description.normalize('NFC').trim().split(/\s*·\s*/u).at(-1)?.toLocaleLowerCase('lv');
  const savingsWithdrawal=amount.gt(0)&&memo==='izmaksa no krājrīka'&&item.Kind!=='refund';
  const kind = item.Kind==='transfer'||savingsWithdrawal ? 'INTERNAL' : item.Kind==='refund' ? 'REFUND' : amount.lt(0) ? 'EXPENSE' : 'INCOME';
- return {id:row.fingerprint,account,date:dateText(item.Date),kind,description:item.Description,symbol:item.Currency,
+ return {id:row.fingerprint,account,date:item.BookedAt||dateText(item.Date),kind,description:item.Description,symbol:item.Currency,
   assetClass:'cash',currency:item.Currency,gross:amount.abs().toFixed(),quantity:amount.abs().toFixed(),fee:'0',
   valueEur:item.Currency==='EUR'?amount.abs().toFixed():null,legs:[{asset:'cash:'+item.Currency,quantity:amount.toFixed()}],
   sourceIds:[row.fingerprint],warnings:[],rawKind:row.format};
@@ -140,12 +140,21 @@ function stockEvent(row: SourceRow): Event {
 function DecimalMax(a: ReturnType<typeof D>,b: ReturnType<typeof D>) {return a.gt(b)?a.toFixed():b.toFixed();}
 export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue> = {}): Event[] {
  const main=rows.filter(r=>!['revolut-pnl','market-prices','holdings-snapshot'].includes(r.format));
+ const mainById=new Map(main.filter(row=>row.format==='bank-revolut').map(row=>[row.fingerprint,row]));
  const events=main.map(r=>{
   if(r.format==='ledger-wallet')return ledgerWalletEvent(r);
   if(r.format==='revolut-account')return stockEvent(r);
   if(r.format.startsWith('bank-'))return bankEvent(r);
   return cryptoEvent(r);
  });
+ for(const event of [...events]){
+  const row=mainById.get(event.id);
+  if(row?.format!=='bank-revolut'||row.data.Kind!=='transfer')continue;
+  const fee=D(row.data.ProviderFee);
+  if(fee.gt(0))events.push({...event,id:hash(event.id+'|fee'),kind:'EXPENSE',description:'Revolut transaction fee',
+   gross:fee.toFixed(),quantity:fee.toFixed(),valueEur:event.currency==='EUR'?fee.toFixed():null,
+   legs:[{asset:'cash:'+event.currency,quantity:fee.neg().toFixed()}],rawKind:'revolut-personal-fee'});
+ }
  events.push(...holdingsEvents(rows.filter(row=>row.format==='holdings-snapshot'),hash));
  const pnl=rows.filter(r=>r.format==='revolut-pnl');const groups=new Map<string,SourceRow[]>();
  for(const row of pnl) {

@@ -11,7 +11,7 @@ export type MappingFile={filename:string;bytes:Uint8Array;scope:string;reason?:s
 type Preview=ReturnType<typeof previewImport>;
 type Props={vault:ClientVault;profiles:StatementProfile[];file:MappingFile|null;scope:string;busy:boolean;close:()=>void;
  stage:(preview:Preview,filename:string)=>void;reload:()=>Promise<void>};
-const names={ 'bank-csv':'Bank transactions','bank-swedbank':'Swedbank','ledger-wallet':'Ledger Wallet',
+const names={ 'bank-csv':'Bank transactions','bank-swedbank':'Swedbank','bank-revolut':'Revolut Personal','ledger-wallet':'Ledger Wallet',
  'cdc-crypto':'Crypto.com Wallet','cdc-cash':'Crypto.com Cash','cdc-card':'Crypto.com Card'};
 const bankAliases:Record<string,string[]>={Date:['date','booking date','transaction date','posting date','datums'],
  Description:['description','details','description of payment','memo','narrative','merchant','purpose'],

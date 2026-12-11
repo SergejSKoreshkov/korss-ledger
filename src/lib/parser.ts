@@ -3,7 +3,7 @@ import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import { parse } from 'csv-parse/sync';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import {marketCsv} from './market-import';
-import {bankCsv, bankIdentityFields, bankXml, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
+import {bankCsv, bankIdentityFields, bankXml, revolutPersonalCsv, swedbankCsv, xmlObject, xmlList, xmlText} from './bank-import';
 import {ledgerWalletCsv} from './ledger-wallet';
 import {holdingsCsv} from './holdings-import';
 import {detectsBuiltin,mapStatementTable,readStatementTable,StatementMappingRequired,statementInputFor,type StatementProfile} from './statement-profiles';
@@ -58,6 +58,12 @@ function parseTable(filename:string,csv:string[][],scope:string,target?:Statemen
  }else{
   const prices = target?null:marketCsv(csv,filename);
   if(prices)return statementRows(prices,'market-prices',scope);
+  if(target==='bank-revolut'){
+   const revolut=revolutPersonalCsv(csv,scope,hash);
+   const parsed=statementRows(revolut.transactions.map(item=>item.data),'bank-revolut',scope);
+   parsed.rows.forEach((row,index)=>row.line=revolut.transactions[index].line);
+   return {...parsed,warnings:revolut.warnings,summary:{...parsed.summary,bankBalances:revolut.bankBalances}};
+  }
   const swedbank = target==='bank-swedbank'?swedbankCsv(csv):null;
   if (swedbank) {
    const parsed = statementRows(swedbank.transactions.map(item=>item.data),'bank-swedbank',scope);
