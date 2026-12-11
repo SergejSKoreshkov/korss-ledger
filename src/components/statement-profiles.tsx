@@ -135,7 +135,10 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
  }
  async function ai(){
   if(!layout.table)return;
-  const key=await vault.read(workspace=>workspace.categoryOpenAiKey);
+  const key=await vault.read(workspace=>{
+   if(!workspace.categoryAiEnabled)throw Error('Enable cloud AI in Settings before requesting a mapping.');
+   return workspace.categoryOpenAiKey;
+  });
   const response=await fetch('/api/statements/ai',{method:'POST',signal:AbortSignal.timeout(20000),headers:{
    'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
    body:JSON.stringify({columns:safeStatementColumns(layout.table.headers,layout.table.rows),preferred:selected?config.target:null})});

@@ -84,12 +84,34 @@ function migrateLegacySwapReviews(workspace:VaultWorkspace){
  })).values()];
 }
 
+// Older clients retained one total per account, but recorded dated observations
+// in the audit history. Respect explicit removal and the last saved observation.
+function restoreDatedValuations(workspace:VaultWorkspace){
+ if(workspace.datedValuations)return;
+ const observations=new Map<string,NonNullable<VaultWorkspace['accountValuations']>[number]>();
+ const current=workspace.accountValuations??[];
+ const accounts=new Set(current.map(item=>item.account));
+ for(const {action,detail} of workspace.history){
+  if(!detail||typeof detail!=='object'||!('account' in detail)||typeof detail.account!=='string'||!accounts.has(detail.account))continue;
+  if(action==='account.valuation.remove'){
+   for(const [key,item] of observations)if(item.account===detail.account)observations.delete(key);
+  }else if(action==='account.valuation'&&'recordedOn' in detail&&typeof detail.recordedOn==='string'&&
+   'amountEur' in detail&&typeof detail.amountEur==='string'&&'source' in detail&&typeof detail.source==='string'){
+   observations.set(JSON.stringify([detail.account,detail.recordedOn]),{account:detail.account,recordedOn:detail.recordedOn,amountEur:detail.amountEur,source:detail.source});
+  }
+ }
+ for(const item of current)observations.set(JSON.stringify([item.account,item.recordedOn]),item);
+ workspace.accountValuations=[...observations.values()];
+ workspace.datedValuations=true;
+}
+
 export function hydrateWorkspace(payload:unknown):VaultWorkspace {
  if(!payload||typeof payload!=='object'||!('version' in payload))throw Error('This workspace uses an unsupported format.');
  if(payload.version===1){
   const workspace=payload as VaultWorkspace;
   if(workspace.imports.some(batch=>batch.status==='committed'))rebuildRows(workspace);
   migrateLegacySwapReviews(workspace);
+  restoreDatedValuations(workspace);
   return workspace;
  }
  if(payload.version!==2)throw Error('This workspace uses an unsupported format.');
@@ -115,5 +137,6 @@ export function hydrateWorkspace(payload:unknown):VaultWorkspace {
   if(point&&asset.manualPrice===null){asset.manualPrice=point.price;asset.priceDate=point.day;}
  }
  rebuildRows(workspace);
+ restoreDatedValuations(workspace);
  return workspace;
 }

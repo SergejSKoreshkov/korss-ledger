@@ -8,6 +8,7 @@ import {generatePrivateKey, unlockKey, authPayload, encodeKey, sealVault, openVa
 import {emptyWorkspace, previewImport, commitImport, deleteImport, state} from '../src/lib/vault-workspace';
 import {hydrateWorkspace,persistWorkspace} from '../src/lib/vault-format';
 import {workspaceActions} from '../src/lib/vault-operations';
+import {packBlocks,unpackBlocks} from '../src/lib/vault-blocks';
 import {vaultPartSize} from '../src/lib/vault-transfer';
 import type {ClientVault} from '../src/lib/vault-client';
 
@@ -263,6 +264,32 @@ async function main() {
     const tampered = envelope.slice(0);
     tampered[30] ^= 1;
     await assert.rejects(openVault(restoredKey, 1, tampered.buffer));
+
+    const blockHeaders={...write,...restored,'X-Ledger-Revision':'1'};
+    const packed=await packBlocks(serialized,key,2,new Map(),async(id,body)=>{
+      assert.equal((await request('vault/blocks/'+id,'PUT',blockHeaders,body)).status,200);
+    });
+    const blocks=[...packed.refs.values()].map(item=>item.id);
+    assert.ok(blocks.length>1);
+    const manifest=await sealVault(key,2,packed.manifest);
+    const path='vault/uploads/'+randomUUID();
+    assert.equal((await request(path+'/0','PUT',blockHeaders,manifest)).status,200);
+    const publish=(ids:string[])=>request(path,'POST',{...blockHeaders,'Content-Type':'application/json'},JSON.stringify({size:manifest.length,blocks:ids}));
+    assert.equal((await publish([...blocks,'0'.repeat(64)])).status,409);
+    assert.equal((await publish(blocks)).status,200);
+    assert.equal((await publish(blocks)).status,409);
+    assert.equal((await request('vault/blocks/'+blocks[0],'GET',otherSession)).status,409);
+    const decoded=await unpackBlocks(await openVault(key,2,manifest.buffer),key,async id=>{
+      const response=await request('vault/blocks/'+id,'GET',restored);
+      assert.equal(response.status,200);
+      return response.arrayBuffer();
+    });
+    assert.deepEqual(decoded.payload,JSON.parse(JSON.stringify(serialized)));
+    const next=await packBlocks({...serialized,theme:'dark'},key,3,decoded.refs,async()=>assert.fail('Unchanged block uploaded again'));
+    assert.equal(next.refs.size,decoded.refs.size);
+    await db.vaultSession.updateMany({where:{publicKey:key.publicKey},data:{lastInput:new Date(Date.now()-17*60000)}});
+    assert.equal((await request('auth/activity','POST',restored)).status,401);
+    assert.equal((await request('vault','GET',restored)).status,401);
 
     await db.$disconnect();
     console.log('PASS PostgreSQL migrations, private-key authentication, replay rejection, account isolation, encrypted multipart persistence, plaintext table removal and import reconciliation.');

@@ -83,7 +83,7 @@ export function CustomViews({data,vault,openEvent,reload}:Props){
     <button type="button" disabled={task} onClick={()=>{setEditId(view.id);setEditing(true);}}>Edit view</button></div>
     {rows?.year===data.year?<ViewReport key={view.id+':'+data.year} view={view} data={data} rows={rows.current} history={rows.history}
      busy={task} change={change} openEvent={openEvent} analyze={()=>void run(()=>analyzeCustomView(vault,view.id,data.year),
-      count=>count?count+' suggestions ready to review':'No new suggestions in this batch')}/>:<p role="status">Loading transactions…</p>}</>
+      result=>result.suggested+' suggestions ready · '+(result.reviewed-result.suggested)+' reviewed without a suggestion')}/>:<p role="status">Loading transactions…</p>}</>
    :<p className="cv-empty">Create a view to compare cars, projects, rental properties or any other group you track.</p>}
  </section>;
 }

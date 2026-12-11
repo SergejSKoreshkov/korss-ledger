@@ -11,7 +11,7 @@ export async function draftCustomView(vault:ClientVault,year:number,prompt:strin
  return customViewAiDraft.parse(await requestLedgerAi(vault,'views/ai',input,key));
 }
 
-export async function analyzeCustomView(vault:ClientVault,id:string,year:number,importIds?:string[]){
+async function analyzeBatch(vault:ClientVault,id:string,year:number,importIds?:string[]){
  const snapshot=await vault.read(workspace=>{
   if(!workspace.categoryAiEnabled)return;
   const view=getCustomView(workspace,id);
@@ -32,7 +32,7 @@ export async function analyzeCustomView(vault:ClientVault,id:string,year:number,
   }
   return {view,key:workspace.categoryOpenAiKey,entries:[...seen.values()]};
  });
- if(!snapshot?.entries.length)return 0;
+ if(!snapshot?.entries.length)return null;
  const {view,key,entries}=snapshot;
  const input=customViewAiInput.parse({purpose:'match',view:view.name,groups:view.groups.map(item=>item.name),
   entries:entries.map(({merchant,category,direction})=>({merchant,category,direction}))});
@@ -40,7 +40,7 @@ export async function analyzeCustomView(vault:ClientVault,id:string,year:number,
  return vault.update(workspace=>{
   const current=getCustomView(workspace,id);
   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key||current.name!==view.name||
-   JSON.stringify(current.groups)!==JSON.stringify(view.groups)||(importIds&&!current.autoAi))return 0;
+   JSON.stringify(current.groups)!==JSON.stringify(view.groups)||(importIds&&!current.autoAi))return null;
   const data=state(workspace,year);
   const eligible=new Map(unassignedViewRows(current,viewTransactions(workspace,data,true)).map(row=>[row.event.id,row]));
   const reviewed=new Set([...current.reviewed,...current.suggestions.map(item=>item.eventId)]);
@@ -59,6 +59,16 @@ export async function analyzeCustomView(vault:ClientVault,id:string,year:number,
   // An abstention is final for this configuration, so the next run can reach a fresh batch.
   const abstained=entries.flatMap(entry=>entry.ids.filter(id=>eligible.has(id)&&!reviewed.has(id)));
   current.reviewed=[...new Set([...current.reviewed,...abstained])];
-  return count;
+  return {suggested:count,reviewed:count+abstained.length};
  });
+}
+
+export async function analyzeCustomView(vault:ClientVault,id:string,year:number,importIds?:string[]){
+ let suggested=0,reviewed=0;
+ for(;;){
+   const batch=await analyzeBatch(vault,id,year,importIds);
+   if(!batch?.reviewed)return {suggested,reviewed};
+   suggested+=batch.suggested;
+   reviewed+=batch.reviewed;
+ }
 }

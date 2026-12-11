@@ -7,7 +7,7 @@ export type Leg = { asset: string; quantity: string };
 export type AssetClass = 'stock'|'fund'|'bond'|'metal'|'crypto'|'cash';
 export type BrokerLot = { acquired: string; quantity: string; cost: string; currency: string; country: string };
 export type Event = {
- id: string; account: string; date: string; kind: Kind; sourceKind?: Kind; description: string; symbol: string; assetClass: AssetClass;
+ id: string; account: string; date: string; kind: Kind; sourceKind?: Kind; receiptDay?: string; snapshotQuantity?: string; description: string; symbol: string; assetClass: AssetClass;
  quantity: string; currency: string; gross: string; fee: string; valueEur: string | null; legs: Leg[];
  sourceIds: string[]; warnings: string[]; rawKind: string; execution?: {at:string; currency:string; price:string}; statementValuation?: {at:string; currency:string; price:string}; lots?: BrokerLot[]; country?: string; withholding?: string; basisEur?: string; treatment?: string;
  transfer?: {peerId:string; account:string};

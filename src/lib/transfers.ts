@@ -293,20 +293,33 @@ export function transferIssues(events:Event[],rows:Map<string,SourceRow>,decisio
  const dismissed=new Set(decisions.dismissed??[]);
  const open=events.filter(event=>!event.transfer?.peerId&&event.legs.length===1&&!signed(event).isZero()&&transferKinds.includes(event.kind));
  const index=new Map<string,Event[]>();
- for(const event of open){
-  const key=event.legs[0].asset+'|'+signed(event).abs().toFixed();
-  index.set(key,[...index.get(key)??[],event]);
- }
+ const internal=new Map<string,Event[]>();
  const day=(event:Event)=>Date.parse(taxDate(event.date));
+ function append(index:Map<string,Event[]>,key:string,event:Event){
+   const bucket=index.get(key);
+   if(bucket)bucket.push(event);
+   else index.set(key,[event]);
+ }
+ for(const event of open){
+   const amount=signed(event);
+   const date=day(event);
+   append(index,[event.legs[0].asset,amount.toFixed(),date].join('|'),event);
+   if(event.kind==='INTERNAL'&&event.valueEur)append(internal,[amount.isNegative(),date].join('|'),event);
+ }
  const describe=(event:Event)=>({eventId:event.id,account:event.account,date:taxDate(event.date),amount:signed(event).toFixed(),
   currency:event.legs[0].asset.replace(/^cash:/,''),description:event.description});
  const candidatesFor=(event:Event,window:number)=>{
   const amount=signed(event);
   const reference=referenceOf(rows.get(event.id));
-  const exact=(index.get(event.legs[0].asset+'|'+amount.abs().toFixed())??[]).filter(other=>signed(other).isNegative()!==amount.isNegative());
-  const crossCurrency=event.kind==='INTERNAL'&&event.valueEur?open.filter(other=>other.kind==='INTERNAL'&&other.valueEur&&
-   other.legs[0].asset!==event.legs[0].asset&&signed(other).isNegative()!==amount.isNegative()&&
-   D(other.valueEur).abs().minus(D(event.valueEur!).abs()).abs().lte(D(event.valueEur!).abs().mul(0.03))):[];
+  const exact:Event[]=[],opposite:Event[]=[];
+  const date=day(event);
+  for(let offset=-window;offset<=window;offset++){
+    const when=date+offset*86400000;
+    for(const peer of index.get([event.legs[0].asset,amount.neg().toFixed(),when].join('|'))??[])if(peer.account!==event.account)exact.push(peer);
+    if(event.kind==='INTERNAL'&&event.valueEur)for(const peer of internal.get([!amount.isNegative(),when].join('|'))??[])if(peer.account!==event.account)opposite.push(peer);
+  }
+  const crossCurrency=opposite.filter(other=>other.legs[0].asset!==event.legs[0].asset&&
+   D(other.valueEur!).abs().minus(D(event.valueEur!).abs()).abs().lte(D(event.valueEur!).abs().mul(0.03)));
   return [...exact,...crossCurrency].filter(other=>other.account!==event.account&&Math.abs(day(other)-day(event))<=window*86_400_000)
    .map(other=>({...describe(other),score:(exact.includes(other)?3:1)+(day(other)===day(event)?2:0)+
     (reference&&referenceOf(rows.get(other.id))===reference?3:0)+(other.kind==='INTERNAL'?1:0)}))

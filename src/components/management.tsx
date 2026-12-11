@@ -193,8 +193,8 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
   return <section className="panel category-settings">
     <h2>Categories and rules</h2>
     <label><input type="checkbox" checked={data.categoryAiEnabled}
-      onChange={event=>void save('categories/ai-preference',{enabled:event.target.checked})}/> Use cloud AI for category matching</label>
-    <p>Cloud AI sends selected merchant or payer names and category names to OpenAI. Matching rules and confirmations are stored in your encrypted workspace.</p>
+      onChange={event=>void save('categories/ai-preference',{enabled:event.target.checked})}/> Enable cloud AI for reviews, statement mapping and reporting</label>
+    <p>Requested AI features send selected labels, column information, review evidence types, or report prompts through Korss Ledger to OpenAI. Automatic analysis after import is enabled separately for each custom view. Matching rules and confirmations are stored in your encrypted workspace.</p>
     <form className="inline-form" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
@@ -208,7 +208,7 @@ export function CategorySettings({data,save,remove}:{data:Data;save:Save;remove:
         if(await saveKey(null))form?.reset();
       }}>Remove key</button>}</div>
     </form>
-    <small>{data.categoryOpenAiKeySaved?'Personal key saved in your encrypted workspace.':'No personal key saved.'} Your key takes priority over any shared server key.</small>
+    <small>{data.categoryOpenAiKeySaved?'Personal key saved in your encrypted workspace.':'No personal key saved.'} When AI runs, the Ledger server receives your key to call OpenAI. Your key takes priority over the shared server key.</small>
     <label>Transaction direction<select value={direction} onChange={event=>setDirection(event.target.value==='income'?'income':'spending')}><option value="spending">Spending</option><option value="income">Income</option></select></label>
     <p>Rules apply to matching imported transactions, including past transactions. A category chosen on an individual transaction takes priority.</p>
     <form className="inline-form category-create-form" onSubmit={async event=>{

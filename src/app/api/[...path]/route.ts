@@ -8,18 +8,19 @@ import {statementAiInput,suggestStatementProfile} from '@/lib/statement-profile-
 import {taxAiRequest,suggestTaxReviews} from '@/lib/tax-review-ai';
 import {transferAiInput,suggestTransferGroups} from '@/lib/transfer-review-ai';
 import {takeCategoryAiQuota} from '@/lib/category-ai-quota';
-import {accountFor, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
-import {commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
+import {accountFor, markInput, authenticate, createChallenge, revokeSession, sameOrigin, SESSION_COOKIE, sessionSeconds} from '@/lib/auth';
+import {db} from '@/lib/db';
+import {stageBlock,commitVaultParts, readVaultPart, stageVaultPart, vaultInfo} from '@/lib/vault-storage';
 import {vaultPartCount, vaultPartSize, vaultSizeLimit} from '@/lib/vault-transfer';
 import {decodeKey, encodeKey} from '@/lib/vault-crypto';
 import {clientAddress, takeRateLimits} from '@/lib/rate-limit';
-import {timingSafeEqual} from 'node:crypto';
+import {timingSafeEqual,createHash} from 'node:crypto';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 const revisionNumber = z.string().regex(/^(0|[1-9][0-9]{0,9})$/).transform(Number).pipe(z.number().max(2147483647));
 const partNumber = z.string().regex(/^\d{1,2}$/).transform(Number).pipe(z.number().max(vaultPartCount - 1));
-const finishUpload = z.object({size: z.number().int().min(29).max(vaultSizeLimit)}).strict();
+const finishUpload = z.object({size: z.number().int().min(29).max(vaultSizeLimit),blocks:z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8192).optional()}).strict();
 const noStore = {'Cache-Control': 'no-store'};
 const publicId = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine(value => encodeKey(decodeKey(value)) === value);
 const challenge = z.object({publicKey: publicId, intent: z.enum(['register', 'login']), invite: z.string().max(200).optional()}).strict();
@@ -81,6 +82,7 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
       });
       return response;
     }
+    if(path==='auth/activity'&&request.method==='POST')return await markInput(request)?json({ok:true}):json({error:'Unlock your workspace.'},401);
     if (path === 'auth/logout' && request.method === 'POST') {
       await revokeSession(request);
       const response = json({ok: true});
@@ -160,6 +162,19 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         headers: {...noStore, 'Content-Type': 'application/octet-stream'}
       });
     }
+    if(item==='blocks'&&id&&/^[a-f0-9]{64}$/.test(id)&&!index){
+      if(request.method==='GET'){
+        const block=await db.vaultBlock.findUnique({where:{publicKey_id:{publicKey,id}},select:{ciphertext:true}});
+        return block?new NextResponse(new Uint8Array(block.ciphertext),{headers:{...noStore,'Content-Type':'application/octet-stream'}}):conflict();
+      }
+      if(request.method==='PUT'){
+        const revision=revisionNumber.parse(request.headers.get('X-Ledger-Revision'));
+        if(!await takeRateLimits([{key:'upload:'+publicKey,max:600,seconds:3600}]))return tooMany();
+        const bytes=await readCiphertext(request);
+        if(!bytes||bytes.length<29||createHash('sha256').update(bytes).digest('hex')!==id)return json({error:'Invalid encrypted block.'},400);
+        return await stageBlock(publicKey,id,revision,bytes)?json({ok:true}):conflict();
+      }
+    }
     if (item === 'uploads' && id && !extra) {
       const uploadId = z.uuid().parse(id);
       const revision = revisionNumber.pipe(z.number().max(2147483646)).parse(request.headers.get('X-Ledger-Revision'));
@@ -173,8 +188,8 @@ async function handle(request: NextRequest, context: {params: Promise<{path: str
         return await stageVaultPart(publicKey, uploadId, part, revision, ciphertext) ? json({ok: true}) : conflict();
       }
       if (request.method === 'POST' && !index) {
-        const {size} = finishUpload.parse(await request.json());
-        return await commitVaultParts(publicKey, uploadId, revision, size) ? json({ok: true}) : conflict();
+        const {size,blocks} = finishUpload.parse(await request.json());
+        return await commitVaultParts(publicKey, uploadId, revision, size,blocks) ? json({ok: true}) : conflict();
       }
     }
     return json({error: 'Not found.'}, 404);

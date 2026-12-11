@@ -48,4 +48,5 @@ export async function writeCachedVault(account: string, revision: number, cipher
 
 export async function clearCachedVault(account: string) {
   await run('readwrite', store => store.delete(account));
+  await run('readwrite', store => store.delete(IDBKeyRange.bound(account+':',account+':~')));
 }

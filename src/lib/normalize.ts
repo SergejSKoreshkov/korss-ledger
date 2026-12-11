@@ -205,7 +205,7 @@ export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue>
   e.sourceKind=e.kind;
   const review=reviews[e.id];if(!review)return e;
   if(review.kind)e.kind=review.kind as Kind;
-  if(review.receivedAt){e.date=dateText(review.receivedAt);e.warnings=e.warnings.filter(w=>!w.startsWith('Verify the date'));}
+  if(review.receivedAt){e.receiptDay=review.receivedAt;e.warnings=e.warnings.filter(w=>!w.startsWith('Verify the date'));}
   if(review.basisEur!=null)e.basisEur=review.basisEur;
   if(review.treatment)e.treatment=review.treatment;
   if(review.treatment && review.treatment!=='unresolved')e.warnings=e.warnings.filter(w=>w.startsWith('Verify the date')&&!review.receivedAt);

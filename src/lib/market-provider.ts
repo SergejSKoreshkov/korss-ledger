@@ -30,7 +30,7 @@ async function yahooChart(symbol:string,start:string,today:string){
  return body.chart?.result?.[0]??{};
 }
 export async function fetchMarket(input:MarketRequest){
- const today=marketToday(), start=shiftDay(today,input.history==='all'?-3655:-370);
+ const today=marketToday(), start=input.history==='all'&&input.start&&input.start<today?input.start:shiftDay(today,input.history==='all'?-3655:-370);
  if(input.provider==='coingecko'){
    const pro=process.env.COINGECKO_PRO_API_KEY;
    const demo=process.env.COINGECKO_DEMO_API_KEY;

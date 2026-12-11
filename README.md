@@ -22,11 +22,11 @@ For native development, set `DATABASE_URL` to a running PostgreSQL database. Run
 
 Set `REGISTRATION_CODE` to require an invite code when someone creates a workspace on a public deployment. Sign-in, registration, AI, market and upload requests are rate-limited per IP address or account in PostgreSQL.
 
-Vault transfers send encrypted parts of at most 3 MiB. A workspace revision becomes visible only after PostgreSQL commits all its parts. Existing vaults keep the same keys and ciphertext.
+Vault transfers send encrypted parts of at most 3 MiB. A workspace revision becomes visible only after PostgreSQL commits all its parts. On the first save, the browser upgrades a legacy snapshot to an authenticated manifest. Subsequent saves reuse unchanged encrypted blocks.
 
 ## Encryption and backups
 
-The browser generates an Ed25519 key. It uses that key to sign single-use challenges and derives a distinct AES-256-GCM key with HKDF-SHA-256. Statement files and filenames, transactions, reviews, prices, taxpayer details, reports and workspace settings are processed in the browser. The server stores public account and session metadata, plus encrypted workspace bytes and a revision. The browser keeps the unlocked key in memory for the open page. An encrypted workspace can hold up to 64 MiB after compression.
+The browser generates an Ed25519 key. It uses that key to sign single-use challenges and derives a distinct AES-256-GCM key with HKDF-SHA-256. Statement files and filenames, transactions, reviews, prices, taxpayer details, reports and workspace settings are processed in the browser. The server stores public account and session metadata, plus encrypted workspace bytes and a revision. The browser keeps the unlocked key in memory for the open page and locks after 15 minutes without user input. An encrypted workspace can hold up to 64 MiB after compression.
 
 Keep the private key and a database backup independently. The deployer controls the JavaScript served to the browser. Use a deployment you trust. Files you explicitly export are readable files.
 

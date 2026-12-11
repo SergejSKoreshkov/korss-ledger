@@ -31,7 +31,7 @@ export function reviewGroupVersion(group:ReviewGroup){
 export function reviewGroups(events: Event[], year: number) {
   const groups = new Map<string,ReviewGroup>();
   for (const event of events) {
-    if (!event.warnings.length || !taxDate(event.date).startsWith(String(year))) continue;
+    if (!event.warnings.length || !(event.receiptDay??taxDate(event.date)).startsWith(String(year))) continue;
     const {id:eventId, date, description, kind, symbol, warnings, account, rawKind} = event;
     const sharedClassification = classification(event);
     const reason = warnings[0];

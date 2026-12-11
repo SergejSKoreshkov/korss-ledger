@@ -1,5 +1,5 @@
 import {db} from './db';
-import {vaultPartCount, vaultPartSize} from './vault-transfer';
+import {vaultPartCount, vaultPartSize,vaultSizeLimit} from './vault-transfer';
 
 export async function vaultInfo(publicKey: string) {
   const [snapshot] = await db.$queryRaw<{revision: number; size: number}[]>`
@@ -41,13 +41,18 @@ export async function stageVaultPart(publicKey: string, uploadId: string, part: 
   });
 }
 
-export async function commitVaultParts(publicKey: string, uploadId: string, revision: number, size: number) {
+export async function commitVaultParts(publicKey: string, uploadId: string, revision: number, size: number, blocks:string[] = []) {
   const count = Math.ceil(size / vaultPartSize);
   return db.$transaction(async tx => {
     const [account] = await tx.$queryRaw<{revision: number}[]>`
       SELECT "revision" FROM "VaultAccount" WHERE "publicKey" = ${publicKey} FOR UPDATE
     `;
     if (account?.revision !== revision) return false;
+    if(blocks.length){
+      const ids=[...new Set(blocks)];
+      const [stored]=await tx.$queryRaw<{count:bigint;bytes:bigint}[]>`SELECT count(*) AS count,sum(octet_length("ciphertext")) AS bytes FROM "VaultBlock" WHERE "publicKey"=${publicKey} AND id=ANY(${ids}::text[])`;
+      if(Number(stored.count)!==ids.length||Number(stored.bytes)+size>vaultSizeLimit)return false;
+    }
     const updated = await tx.$executeRaw`
       UPDATE "VaultAccount" AS account
       SET "ciphertext" = uploaded.bytes, "revision" = account."revision" + 1
@@ -62,7 +67,23 @@ export async function commitVaultParts(publicKey: string, uploadId: string, revi
       WHERE account."publicKey" = ${publicKey}
     `;
     if (!updated) return false;
+    if(blocks.length)await tx.vaultBlock.updateMany({where:{publicKey,stagedAt:{not:null},id:{in:blocks}},data:{stagedAt:null}});
+    await tx.vaultBlock.deleteMany({where:{publicKey,...(blocks.length?{id:{notIn:blocks}}:{})}});
     await tx.vaultUploadPart.deleteMany({where: {publicKey, revision: {lte: revision}}});
     return true;
   }, {timeout: 30_000});
+}
+
+// New blocks are staged for the next revision. The manifest commit atomically
+// retains its referenced blocks and removes obsolete or abandoned staged data.
+export async function stageBlock(publicKey:string,id:string,revision:number,bytes:Uint8Array<ArrayBuffer>){
+ return db.$transaction(async tx=>{
+  const [account]=await tx.$queryRaw<{revision:number}[]>`SELECT "revision" FROM "VaultAccount" WHERE "publicKey"=${publicKey} FOR UPDATE`;
+  if(account?.revision!==revision)return false;
+  await tx.vaultBlock.deleteMany({where:{publicKey,stagedAt:{lt:new Date(Date.now()-3600000)}}});
+  const [usage]=await tx.$queryRaw<{size:bigint}[]>`SELECT COALESCE(sum(octet_length("ciphertext")),0)::bigint AS size FROM "VaultBlock" WHERE "publicKey"=${publicKey} AND id<>${id}`;
+  if(Number(usage.size)+bytes.length>2*vaultSizeLimit)return false;
+  await tx.vaultBlock.createMany({data:[{publicKey,id,ciphertext:bytes,revision:revision+1}],skipDuplicates:true});
+  return true;
+ });
 }

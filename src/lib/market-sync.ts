@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {isExchangeAsset,marketToday,resolveMarket,type MarketRequest} from './market-feeds';
 import {shiftDay} from './price-history';
 import {investmentAccounts} from './evolution';
@@ -12,8 +12,13 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const valuationFx=new Set(data.valuationCurrencies.map(currency=>'cash:'+currency));
  for(const key of valuationFx)keys.add(key);
  const accounts=investmentAccounts(data.events,data.accounts);
+ const starts=new Map<string,string>();
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
+   for(const leg of event.legs){
+     const day=event.date.slice(0,10);
+     if(day<(starts.get(leg.asset)??'9999'))starts.set(leg.asset,day);
+   }
    const currency=(event.execution??event.statementValuation)?.currency;
    if(currency&&isExchangeAsset(event.assetClass)){
      const key=event.assetClass+':'+event.symbol;
@@ -29,7 +34,7 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  for(const key of [...keys].sort()){
    const setting=data.assets.find(a=>a.key===key);
    const request=resolveMarket(key,setting?.marketCurrency?[setting.marketCurrency]:[...currencies.get(key)??[]],setting?.marketSymbol);
-   if(request)plan.push({key,request:allHistory||valuationFx.has(key)?{...request,history:'all'}:request});
+   if(request)plan.push({key,request:allHistory||valuationFx.has(key)?{...request,history:'all',start:starts.get(key)??data.events[0]?.date.slice(0,10)}:request});
    else unmapped++;
  }
  return {plan,unmapped};
@@ -41,8 +46,8 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
  const [report,setReport]=useState('');
  const [round,setRound]=useState(0);
  const updated=useRef(onUpdate);
- updated.current=onUpdate;
- const planned=data&&enabled?JSON.stringify(planMarkets(data,allHistory)):'';
+ useEffect(()=>{updated.current=onUpdate;},[onUpdate]);
+ const planned=useMemo(()=>data&&enabled?JSON.stringify(planMarkets(data,allHistory)):'',[data,enabled,allHistory]);
  useEffect(()=>{
    if(!enabled)return;
    const timer=setInterval(()=>setRound(n=>n+1),30*60_000);
@@ -59,9 +64,9 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
      const needs=plan.flatMap<Plan>(({key,request})=>{
        const item=cached[key];
        if(!item||!same(item.request,request))return [{key,request}];
-       if(request.history==='all'&&(!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
+       if(request.history==='all'&&(request.start&&(item.historyStart??'9999')>request.start||!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
        if(Date.now()-Date.parse(item.fetchedAt)<30*60_000)return [];
-       const {history:_,...recent}=request;
+       const {history:_,start:__,...recent}=request;
        return [{key,request:recent}];
      });
      const fetched:Record<string,Series>={};let unavailable=0;
@@ -82,7 +87,7 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
          const points=results[index]?.points;
          if(points?.length){
            const fetchedAt=new Date().toISOString();
-           fetched[key]={request,fetchedAt,points,...(request.history==='all'?{historyFetchedAt:fetchedAt}:{})};
+           fetched[key]={request,fetchedAt,points,...(request.history==='all'?{historyFetchedAt:fetchedAt,historyStart:request.start}:{})};
          }
          else unavailable++;
        }
@@ -98,9 +103,10 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
              if(prior.fetchedAt>item.fetchedAt)continue;
              // Keep the last good observations when a provider returns a shorter series.
              item.historyFetchedAt??=prior.historyFetchedAt;
+             item.historyStart??=prior.historyStart;
              const merged=new Map([...prior.points,...item.points].map(point=>[point.day,point]));
-             item.points=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-3700);
-           }else item.points=item.points.slice(-3700);
+             item.points=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day));
+           }
            w.marketSeries[key]=item;
          }
        });

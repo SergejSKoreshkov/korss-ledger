@@ -12,9 +12,11 @@ export default function ChatGptMcp({vault,scopes,enabled,onEnd,onActive,requestA
    onActive("connecting");
    const abort=new AbortController();
    let id='';
+   let lastContact=Date.now();
    async function post(body:object){
      const res=await fetch('/mcp/bridge',{method:'POST',headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId()},body:JSON.stringify(body),signal:abort.signal,cache:'no-store'});
      if(!res.ok)throw Error();
+     lastContact=Date.now();
      return res.json();
    }
    async function listen(){
@@ -23,11 +25,13 @@ export default function ChatGptMcp({vault,scopes,enabled,onEnd,onActive,requestA
      const link=await post({action:'start',key:btoa(String.fromCharCode(...new Uint8Array(pub))),scopes:JSON.parse(scopeKey)});
      id=link.id;
      setStatus('Ready for ChatGPT. Keep this tab open while using the connection.');
+     let delay=1000;
      while(!abort.signal.aborted){
        const {job,authorized}=await post({action:'poll',id});
        abort.signal.throwIfAborted();
        onActive(authorized?"active":"awaiting");
-       if(!job){await new Promise(r=>setTimeout(r,1800));continue;}
+       if(!job){await new Promise(r=>setTimeout(r,delay));delay=Math.min(8000,delay*2);continue;}
+       delay=1000;
        const bytes=Uint8Array.from(atob(job.envelope.wrapped),c=>c.charCodeAt(0));
        const raw=new Uint8Array(await crypto.subtle.decrypt('RSA-OAEP',keys.privateKey,bytes));
        const key=await channelKey(Array.from(raw,b=>b.toString(16).padStart(2,'0')).join(''));
@@ -42,7 +46,7 @@ export default function ChatGptMcp({vault,scopes,enabled,onEnd,onActive,requestA
      }
    }
    const heartbeat=setInterval(()=>{
-     if(id&&!abort.signal.aborted)void post({action:'heartbeat',id}).catch(()=>{});
+     if(id&&!abort.signal.aborted&&Date.now()-lastContact>=10000)void post({action:'heartbeat',id}).catch(()=>{});
    },8000);
    listen().catch(()=>{if(!abort.signal.aborted){onEnd();setStatus('Session ended. Start a new connection to continue.');}});
    const stop=()=>{
