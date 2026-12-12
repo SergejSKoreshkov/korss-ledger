@@ -35,8 +35,8 @@ export function parseStatement(filename: string, bytes: Uint8Array, scope = 'mai
  const builtin=detectsBuiltin(filename,csv[0]);
  if(builtin){
   const pinned:StatementProfile={...builtin,delimiter,headers:csv[0],mapping:{...builtin.mapping,fields:builtin.mapping.fields.filter(entry=>csv[0].some(header=>header.trim().toLowerCase()===entry.column.toLowerCase()))}};
-  const mapped=mapStatementTable({headers:csv[0],rows:csv.slice(1),input:'csv',delimiter,headerRow:0,sheet:0,recordPath:[],lines:[]},pinned);
-  return {...parseTable(filename,mapped,scope,builtin.target),profile:pinned};
+  // Replay uses the saved profile. Validate the same limits and row mapping before staging.
+  return parseStatement(filename,bytes,scope,pinned);
  }
  return parseTable(filename,csv,scope);
 }

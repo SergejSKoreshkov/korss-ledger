@@ -121,3 +121,10 @@ test('transfer rule MCP writes require permission and approval and can be revers
  await runTool(w,'remove_transfer_rule',{id:group.key},()=>true);
  assert.equal(state(w,2025).transferReview.length,1);
 });
+
+test('built-in profiles reject oversized CSVs before staging an unreplayable import',()=>{
+ const workspace=emptyWorkspace();
+ const bytes=new TextEncoder().encode(header+line('2026-03-02 12:00:00','Demo',100).repeat(25000));
+ assert.throws(()=>previewImport(workspace,'demo.csv',bytes,'main',[]),/Split the export/);
+ assert.equal(workspace.imports.length,0);
+});
