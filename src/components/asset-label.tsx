@@ -1,4 +1,5 @@
 'use client';
+import Image from 'next/image';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Banknote,ChartNoAxesCombined,Coins,Diamond,Layers3} from 'lucide-react';
 import type {ClientVault} from '@/lib/vault-client';
@@ -69,7 +70,7 @@ export function AssetLabel({assetKey,lookup}:{assetKey:string;lookup:AssetLookup
   const Icon=kind==='crypto'?Coins:kind==='cash'||kind==='bond'?Banknote:kind==='metal'?Diamond:kind==='fund'?Layers3:ChartNoAxesCombined;
   return <span className="asset-identity">
     <span className="asset-identity-icon" aria-hidden="true">
-      {asset.image&&asset.image!==failed?<img src={asset.image} alt="" width={24} height={24} loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(asset.image??'')}/>:<Icon size={16}/>}
+      {asset.image&&asset.image!==failed?<Image unoptimized src={asset.image} alt="" width={24} height={24} loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(asset.image??'')}/>:<Icon size={16}/>}
     </span>
     <span><span>{asset.name}</span>{asset.name.toUpperCase()!==asset.ticker&&<small>{asset.ticker}</small>}</span>
   </span>;

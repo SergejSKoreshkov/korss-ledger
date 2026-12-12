@@ -1,5 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {isExchangeAsset,marketToday,resolveMarket,type MarketRequest} from './market-feeds';
+import {taxDate} from './money';
+import {priceCoverage} from './coverage';
 import {shiftDay} from './price-history';
 import {investmentAccounts} from './evolution';
 import type {ClientVault} from './vault-client';
@@ -16,7 +18,7 @@ export function planMarkets(data:ReturnType<typeof state>,allHistory=false){
  const currencies=new Map<string,Set<string>>();
  for(const event of data.events){
    for(const leg of event.legs){
-     const day=event.date.slice(0,10);
+     const day=taxDate(event.date);
      if(day<(starts.get(leg.asset)??'9999'))starts.set(leg.asset,day);
    }
    const currency=(event.execution??event.statementValuation)?.currency;
@@ -65,7 +67,7 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
      const needs=plan.flatMap<Plan>(({key,request})=>{
        const item=cached[key];
        if(background||!item||!same(item.request,request))return [{key,request}];
-       if(request.history==='all'&&(request.start&&(item.historyStart??'9999')>request.start||!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
+       if(request.history==='all'&&(request.start&&(item.request.start??'9999')>request.start||!item.historyFetchedAt||Date.now()-Date.parse(item.historyFetchedAt)>=7*86400_000))return [{key,request}];
        if(Date.now()-Date.parse(item.fetchedAt)<30*60_000)return [];
        const {history:_,start:__,...recent}=request;
        return [{key,request:recent}];
@@ -93,7 +95,7 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
          const previous=cached[key];
          if(previous&&same(previous.request,request)&&previous.fetchedAt>=fetchedAt)continue;
          fetched[key]={request,fetchedAt,points:result.points,
-           ...(request.history==='all'&&!result.pending?{historyFetchedAt:fetchedAt,historyStart:result.historyStart??request.start}:{})};
+           ...(request.history==='all'&&!result.pending?{historyFetchedAt:fetchedAt,historyStart:result.historyStart}:{})};
 
        }
      }
@@ -108,16 +110,22 @@ export function useMarketSync(vault:ClientVault,data:ReturnType<typeof state>|nu
              if(prior.fetchedAt>item.fetchedAt)continue;
              // Keep the last good observations when a provider returns a shorter series.
              item.historyFetchedAt??=prior.historyFetchedAt;
-             item.historyStart??=prior.historyStart;
+             if(item.request.history!=='all'&&prior.request.history==='all')item.request=prior.request;
              const merged=new Map([...prior.points,...item.points].map(point=>[point.day,point]));
              item.points=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day));
+             item.historyStart=item.points[0]?.day;
            }
            w.marketSeries[key]=item;
          }
        });
        if(!signal.aborted)await updated.current();
      }
-     if(!signal.aborted)setReport([pending?pending+' price histories queued':null,unavailable?unavailable+' market feeds unavailable':null,unmapped?unmapped+' instruments without a feed mapping':null].filter(Boolean).join(' · '));
+     const incomplete=plan.filter(({request,key})=>{
+       if(!request.start)return false;
+       const item=fetched[key]??cached[key];
+       return item&&same(item.request,request)&&priceCoverage(item.points,request.start,marketToday(),request.provider==='coingecko').gaps.length>0;
+     }).length;
+     if(!signal.aborted)setReport([incomplete?incomplete+' incomplete price histories':null,pending?pending+' price histories queued':null,unavailable?unavailable+' market feeds unavailable':null,unmapped?unmapped+' instruments without a feed mapping':null].filter(Boolean).join(' · '));
    }
    void sync().catch(()=>{if(!signal.aborted)setReport('Market prices could not be refreshed. Showing saved prices.');});
    return ()=>controller.abort();

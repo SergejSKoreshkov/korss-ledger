@@ -5,15 +5,18 @@ import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 import type {z} from 'zod';
 
-export async function requestLedgerAi(vault:ClientVault,path:'categories/ai'|'reviews/ai'|'transfers/ai'|'views/ai',input:unknown,key?:string) {
+export async function requestLedgerAi(vault:ClientVault,path:'statements/ai'|'categories/ai'|'reviews/ai'|'transfers/ai'|'views/ai',input:unknown,key?:string) {
+ const allowed=await vault.read(w=>w.categoryAiEnabled===true&&w.categoryOpenAiKey===key);
+ if(!allowed)throw Error('Enable cloud AI in Settings and retry with your current key.');
  const response=await fetch('/api/'+path,{
   method:'POST',headers:{'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
-  body:JSON.stringify(input),signal:AbortSignal.timeout(20000)
+  body:JSON.stringify(input),signal:AbortSignal.any([AbortSignal.timeout(20000),...(vault.signal?[vault.signal]:[])])
  });
  if(!response.ok){
+  if(response.status===400)throw Error('The review data could not be validated. Check the selected fields.');
   if(response.status===503)throw Error('Add an OpenAI API key in Categories and rules to use cloud AI.');
   if(response.status===422)throw Error('OpenAI rejected your API key. Replace it in Categories and rules.');
-  if(response.status===429)throw Error('The daily AI matching limit has been reached.');
+  if(response.status===429)throw Error('AI request limit reached. Completed batches are saved. Retry later to continue with the remaining groups.');
   throw Error('Cloud AI is unavailable. You can continue reviewing manually.');
  }
  return response.json() as Promise<unknown>;
@@ -40,7 +43,20 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
   });
  }
  onProgress?.(staged.size,pending.length);
- try {
+ let saved=0;
+ const checkpoint=async()=> {
+  if(staged.size===saved)return;
+  if(staged.size)await vault.update(workspace=>{
+   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)throw Error('AI settings changed. Run the review again.');
+   workspace.categorySuggestions??={};
+   for(const [id,suggestion] of staged){
+    const previous=workspace.categorySuggestions[id];
+    if(!previous||!previous.category&&!previous.rejected)workspace.categorySuggestions[id]=suggestion;
+   }
+  });
+  saved=staged.size;
+ };
+ await checkpoint();
   for(let offset=0;offset<entries.length;offset+=16){
    const batch=entries.slice(offset,offset+16);
    const basis={spending:categoryBasis(listed.spending),income:categoryBasis(listed.income)};
@@ -57,18 +73,10 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
     }
     staged.set(id,{...(match??{...entry,category:null,confidence:'low' as const,alias:null}),basis:basis[entry.direction]});
    }
+   await checkpoint();
    onProgress?.(staged.size,pending.length);
   }
- } finally {
-  if(staged.size)await vault.update(workspace=>{
-   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)throw Error('AI settings changed. Run the review again.');
-   workspace.categorySuggestions??={};
-   for(const [id,suggestion] of staged){
-    const previous=workspace.categorySuggestions[id];
-    if(!previous||!previous.category&&!previous.rejected)workspace.categorySuggestions[id]=suggestion;
-   }
-  });
- }
+
  return staged.size;
 }
 

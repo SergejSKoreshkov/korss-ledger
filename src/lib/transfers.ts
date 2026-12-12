@@ -9,14 +9,31 @@ export function linkTransfer(out:Event, into:Event){
 
 type Movement={event:Event; amount:ReturnType<typeof D>; row?:SourceRow; peer?:string; accountNumber?:string; reference?:string};
 
-function pairUnique(groups:Map<string,Movement[]>,match:(out:Movement,into:Movement)=>boolean,link:(out:Event,into:Event)=>void) {
+// Only cash pairs use a two-day settlement window. Blockchain and manual
+// matches retain their independent reference-based rules.
+function nearby(items:Movement[],bounded:boolean){
+ if(!bounded||items.length<12)return ()=>items;
+ const buckets=new Map<number,Movement[]>();
+ const day=(m:Movement)=>Date.parse(taxDate(m.event.date))/86400000;
+ for(const item of items){
+   const key=day(item),bucket=buckets.get(key)??[];
+   bucket.push(item);buckets.set(key,bucket);
+ }
+ return (item:Movement)=>{
+   const key=day(item);
+   return [-2,-1,0,1,2].flatMap(delta=>buckets.get(key+delta)??[]);
+ };
+}
+
+function pairUnique(groups:Map<string,Movement[]>,match:(out:Movement,into:Movement)=>boolean,link:(out:Event,into:Event)=>void,bounded=false) {
  for(const group of groups.values()){
   const outgoing=group.filter(item=>item.amount.lt(0)&&!item.event.transfer);
   const incoming=group.filter(item=>item.amount.gt(0)&&!item.event.transfer);
+  const candidatesFor=nearby(incoming,bounded);
   const matches=new Map<Movement,Movement[]>();
   const reverse=new Map<Movement,number>();
   for(const out of outgoing){
-   const candidates=incoming.filter(into=>out.event.account!==into.event.account&&match(out,into));
+   const candidates=candidatesFor(out).filter(into=>out.event.account!==into.event.account&&match(out,into));
    matches.set(out,candidates);
    for(const into of candidates)reverse.set(into,(reverse.get(into)??0)+1);
   }
@@ -87,12 +104,12 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
  };
  // Match reciprocal account evidence first so unrelated payments of the same size cannot compete.
  pairUnique(cash,(out,into)=>closeInTime(out,into)&&!!out.accountNumber&&!!into.accountNumber&&
-  out.accountNumber!==into.accountNumber&&out.peer===into.accountNumber&&into.peer===out.accountNumber,classifyCash);
+  out.accountNumber!==into.accountNumber&&out.peer===into.accountNumber&&into.peer===out.accountNumber,classifyCash,true);
  // The bank's masked Revolut card charge and Revolut's funding entry
  // are complementary evidence. Unique matching leaves ambiguous repeats open.
  pairUnique(cash,(out,into)=>closeInTime(out,into)&&out.row?.format==='bank-swedbank'&&
   maskedRevolutTopUp.test(out.event.description)&&into.row?.format==='bank-revolut'&&
-  into.row.data.ProviderType==='topup',classifyCash);
+  into.row.data.ProviderType==='topup',classifyCash,true);
  pairUnique(cash,(out,into)=>{
   if(!closeInTime(out,into))return false;
   if((out.row?.format==='cdc-cash'||out.row?.format==='cdc-crypto')&&into.row?.format==='cdc-card')return out.row.scope===into.row.scope;
@@ -103,13 +120,13 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, o
   const internal=out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL';
   const sharedReference=!!out.reference&&out.reference===into.reference;
   return internal&&(knownPeer||sharedReference)||knownPeer&&sharedReference;
- },classifyCash);
+ },classifyCash,true);
  pairUnique(manual,()=>true,linkTransfer);
  pairByReference(events,rows,reviews);
  // Indistinguishable repeats between the same two accounts would otherwise stay as half-transfers.
  pairInterchangeable(cash,(out,into)=>closeInTime(out,into)&&!!out.accountNumber&&!!into.accountNumber&&out.accountNumber!==into.accountNumber&&
   counterpartiesAgree(out,into)&&out.event.kind==='INTERNAL'&&into.event.kind==='INTERNAL'&&
-  (out.row?.format!=='bank-revolut'&&into.row?.format!=='bank-revolut'||!!out.reference&&out.reference===into.reference),classifyCash);
+  (out.row?.format!=='bank-revolut'&&into.row?.format!=='bank-revolut'||!!out.reference&&out.reference===into.reference),classifyCash,true);
  pairInterchangeable(manual,()=>true,linkTransfer);
 }
 
@@ -264,21 +281,23 @@ export function pairByReference(events:Event[],rows:Map<string,SourceRow>,review
 }
 
 // Identical transfers between the same two accounts are interchangeable, so pair them in date order.
-function pairInterchangeable(groups:Map<string,Movement[]>,match:(out:Movement,into:Movement)=>boolean,link:(out:Event,into:Event)=>void){
+function pairInterchangeable(groups:Map<string,Movement[]>,match:(out:Movement,into:Movement)=>boolean,link:(out:Event,into:Event)=>void,bounded=false){
  for(const group of groups.values()){
   const outgoing=group.filter(item=>item.amount.lt(0)&&!item.event.transfer);
   const incoming=group.filter(item=>item.amount.gt(0)&&!item.event.transfer);
+  const candidatesFor=nearby(incoming,bounded);
   const routes=new Map<string,{outs:Movement[];ins:Movement[]}>();
   for(const out of outgoing){
-   const candidates=incoming.filter(into=>out.event.account!==into.event.account&&match(out,into));
+   const candidates=candidatesFor(out).filter(into=>out.event.account!==into.event.account&&match(out,into));
    const accounts=new Set(candidates.map(into=>into.event.account));
    if(candidates.length<2||accounts.size!==1)continue;
    const key=out.event.account+'>'+[...accounts][0];
    const route=routes.get(key)??{outs:[],ins:[]};route.outs.push(out);routes.set(key,route);
   }
+  const reverse=nearby(outgoing,bounded);
   for(const [key,route] of routes){
    const [from,to]=key.split('>');
-   route.ins=incoming.filter(into=>into.event.account===to&&outgoing.filter(out=>out.event.account!==into.event.account&&match(out,into))
+   route.ins=incoming.filter(into=>into.event.account===to&&reverse(into).filter(out=>out.event.account!==into.event.account&&match(out,into))
     .every(out=>out.event.account===from));
    if(route.outs.length!==route.ins.length)continue;
    const byDate=(a:Movement,b:Movement)=>a.event.date.localeCompare(b.event.date)||a.event.id.localeCompare(b.event.id);

@@ -172,6 +172,9 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const {amountEur,recordedOn}=inputData;
         const includedManualEntries=workspace.manual.filter(event=>event.account===account&&taxDate(event.date)===recordedOn).map(event=>event.id);
         const balances=workspace.cashBalances??[];
+        const old=balances.find(item=>item.account===account);
+        if(old&&old.recordedOn>recordedOn)throw Error('Choose a date on or after the latest cash balance.');
+        if(old&&old.recordedOn<recordedOn)(workspace.previousCashBalances??=[]).push(old);
         replaceRecord(balances,item=>item.account===account,{account,amountEur,recordedOn,includedManualEntries});
         workspace.cashBalances=balances;
         record(workspace,'account.cash-balance',{account,amountEur,recordedOn});
@@ -179,6 +182,11 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
       } else if(path==='account/cash-balance/remove'){
         const {account}=z.object({account:accountName}).parse(input);
         workspace.cashBalances=workspace.cashBalances?.filter(item=>item.account!==account);
+        const prior=workspace.previousCashBalances?.filter(b=>b.account===account).at(-1);
+        if(prior){
+          (workspace.cashBalances??=[]).push(prior);
+          workspace.previousCashBalances=workspace.previousCashBalances?.filter(b=>b!==prior);
+        }
         record(workspace,'account.cash-balance.remove',{account});
       } else if (path === 'account/valuation') {
         const data=z.object({account:accountName,amountEur:z.string().regex(/^-?\d{1,15}(?:[.]\d{1,2})?$/),recordedOn:z.iso.date(),source:z.string().trim().min(2).max(100)}).parse(input);
@@ -203,9 +211,11 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         if(!allowedGroupTreatments(group).includes(data.treatment))throw Error('This treatment does not apply to the selected records.');
         saveGroupReviews(workspace,year,[{group,treatment:data.treatment,note:data.note}]);
       } else if (path === 'review/ai-approve'||path === 'review/ai-dismiss') {
-        const {id,version}=z.strictObject({id:reviewDigest.optional(),version:reviewDigest}).parse(input);
+        const {id,ids,version}=z.strictObject({id:reviewDigest.optional(),ids:z.array(reviewDigest).min(1).max(5000).optional(),version:reviewDigest}).parse(input);
         const data=state(workspace,year);
-        const selected=id?data.taxAiReviewed.filter(item=>item.id===id):data.taxAiReviewed;
+        const requested=ids??(id?[id]:null);
+        const selected=requested?data.taxAiReviewed.filter(item=>requested.includes(item.id)):data.taxAiReviewed;
+        if(ids&&selected.length!==ids.length)throw Error('Tax suggestions changed. Check the refreshed list.');
         const dismissible=id&&[...data.taxAiReviewed,...data.taxAiEvidence].some(item=>item.id===id);
         if(version!==data.taxAiVersion||!(path==='review/ai-dismiss'?dismissible:selected.length)){
           throw Error('AI-reviewed tax records changed. Check the refreshed list and try again.');
@@ -502,16 +512,19 @@ export function portfolioHistory(workspace: VaultWorkspace, account: string, ran
   const current = state(workspace, Number(end.slice(0, 4)));
   const included=investmentAccounts(current.events,current.accounts);
   const inPortfolio=(name:string)=>account?name===account:included.has(name);
-  const reported=(workspace.accountValuations??[]).filter(item=>inPortfolio(item.account))
+  const reported=(workspace.accountValuations??[]).filter(item=>inPortfolio(item.account)&&
+    ![...workspace.cashBalances??[],...workspace.previousCashBalances??[]].some(b=>b.account===item.account&&b.recordedOn===item.recordedOn)&&
+    !(current.statementAccounts.some(b=>b.account===item.account&&b.date===item.recordedOn&&b.position==='closing')&&
+      !current.holdings.some(h=>h.account===item.account&&!h.key.startsWith('cash:'))))
     .map(item=>({account:item.account,day:item.recordedOn,amountEur:item.amountEur}));
-  const earliest = current.events.find(event=>inPortfolio(event.account)&&(event.legs.length||portfolioAction(event)));
+  const earliest = current.valuationEvents.find(event=>inPortfolio(event.account)&&(event.legs.length||portfolioAction(event)));
   const started = [earliest ? taxDate(earliest.date) : end,...reported.map(item=>item.day),end].sort()[0];
   const days = range==='all' ? Math.round((Date.parse(end)-Date.parse(started))/86400000)+1 : range;
   const first=shiftDay(end,1-days);
   const points = current.referencePrices.filter(point=>point.day<=end);
   const held = new Set(current.holdings.filter(item => inPortfolio(item.account)).map(item => item.key));
   return {
-    history: evolution(current.events, points, end, days, account, reported, included),
+    history: evolution(current.valuationEvents, points, end, days, account, reported, included,true),
     growth: [...held].sort().map(key => {
       const instrument=points.filter(point=>point.key===key);
       const closes=instrument.filter(point=>!point.source.startsWith('Statement '));

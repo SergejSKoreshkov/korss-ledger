@@ -116,6 +116,7 @@ test('tax AI stages only evidence-backed decisions and approves the displayed sn
       {id:3,treatment:null,focus:'acquisition_record'},{id:12,treatment:'income'}
     ]));
   });
+  workspace.categoryAiEnabled=true;
   await analyzeTaxReviews(vault,2026,()=>{});
   const staged=state(workspace,2026);
   assert.equal(staged.taxAiReviewed.length,2);
@@ -154,6 +155,7 @@ test('tax AI routes dividend withholding, Rips receipts, and settlement evidence
     return Response.json(sanitizeTaxAiResult(input,input.entries.map(({id,evidence})=>({id,treatment:'income',
       focus:evidence==='settlement_date'?'settlement_record':evidence==='dividend_withholding_reported'?'exemption_evidence':'collectible_link'}))));
   });
+  workspace.categoryAiEnabled=true;
   await analyzeTaxReviews(vault,2026,()=>{});
   const staged=state(workspace,2026);
   assert.equal(staged.taxAiEvidence.length,4);
@@ -172,6 +174,7 @@ test('tax AI rejects decisions outside the evidence and can send a draft back to
     '2026-01-03 12:00:00,Reward,ETH,0.01,,,EUR,21,23,promotion_reward,\n'+
     '2026-01-04 12:00:00,Purchase cashback,ETH,0.01,,,EUR,2,2,card_cashback,\n');
   context.mock.method(globalThis,'fetch',async ()=>Response.json([{id:0,treatment:'rebate'},{id:1,treatment:'rebate'}]));
+  workspace.categoryAiEnabled=true;
   await analyzeTaxReviews(vault,2026,()=>{});
   const staged=state(workspace,2026);
   assert.equal(staged.taxAiReviewed.length,1);
@@ -217,7 +220,8 @@ test('one AI transfer approval remembers the Krājrīks route and links a later 
   assert.deepEqual(JSON.parse(String(options?.body)),{entries:[{id:0,evidence:'savings_label',count:2}]});
   return Response.json([{id:0,suggest:true}]);
  });
- await analyzeTransferGroups(vault,2026,()=>{});
+ workspace.categoryAiEnabled=true;
+  await analyzeTransferGroups(vault,2026,()=>{});
  const [draft]=state(workspace,2026).transferAiReviewed;
  assert.equal(draft.target,target);
  assert.equal(Object.keys(workspace.transferRules??{}).length,0);
@@ -312,7 +316,7 @@ test('AI review keeps completed suggestions when a request fails and resumes wit
     if(calls.length===2)return new Response(null,{status:429});
     return Response.json(entries.map(entry=>({...entry,category:'Shopping',confidence:'high',alias:null})));
   });
-  await assert.rejects(analyzeCategories(vault,2026),/daily AI matching limit/);
+  await assert.rejects(analyzeCategories(vault,2026),/AI request limit reached/);
   assert.equal(state(workspace,2026).aiReviewedCategories.length,16);
   assert.equal(await analyzeCategories(vault,2026),1);
   assert.deepEqual(calls.at(-1),calls[1]);

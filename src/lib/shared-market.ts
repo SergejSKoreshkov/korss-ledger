@@ -1,4 +1,5 @@
 import type {SharedMarketSeries} from '@prisma/client';
+import {priceCoverage} from './coverage';
 import {db} from './db';
 import {marketRequest, marketToday, resolveMarket, type MarketRequest} from './market-feeds';
 import {fetchMarket} from './market-provider';
@@ -37,7 +38,7 @@ async function refresh(row:SharedMarketSeries,now:Date,fetchPrices:typeof fetchM
   try {
     const current=await db.sharedMarketSeries.findUniqueOrThrow({where:{provider_symbol_currency:key}});
     const recentStart=shiftDay(marketToday(),-370);
-    const needsBackfill=!current.fetchedFrom||current.fetchedFrom>current.requestedFrom||
+    const needsBackfill=!current.fetchedFrom||
       !current.historyAt||+now-+current.historyAt>=7*day;
     const start=needsBackfill?current.requestedFrom:recentStart;
     const request=start<recentStart?{...key,history:'all' as const,start}:key;
@@ -46,12 +47,14 @@ async function refresh(row:SharedMarketSeries,now:Date,fetchPrices:typeof fetchM
     const merged=new Map(observations(current).map(point=>[point.day,point]));
     for(const point of points)merged.set(point.day,point);
     const updatedAt=new Date();
+    const sorted=[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day));
+    const coverage=priceCoverage(sorted,current.requestedFrom,marketToday(),key.provider==='coingecko');
     const result=await db.sharedMarketSeries.updateMany({
       where:{...key,leaseUntil,requestedFrom:current.requestedFrom},
       data:{
-        points:[...merged.values()].sort((a,b)=>a.day.localeCompare(b.day)),
+        points:sorted,fetchedFrom:coverage.first,
         updatedAt,nextRun:new Date(+updatedAt+22*hour),failures:0,leaseUntil:null,
-        ...(needsBackfill?{historyAt:updatedAt,fetchedFrom:start}:{})
+        ...(needsBackfill?{historyAt:updatedAt}:{})
       }
     });
     if(!result.count){
@@ -79,24 +82,22 @@ export async function sharedMarket(input:MarketRequest,enroll:boolean,allowEnrol
   if(enroll&&(!row||row.requestedFrom>start)){
     if(!await allowEnrollment())return {points:[],unavailable:true};
     await db.sharedMarketSeries.createMany({data:[{...key,requestedFrom:start,nextRun:now}],skipDuplicates:true});
-    await db.sharedMarketSeries.updateMany({where:{...key,requestedFrom:{gt:start}},data:{requestedFrom:start,nextRun:now}});
+    await db.sharedMarketSeries.updateMany({where:{...key,requestedFrom:{gt:start}},data:{requestedFrom:start,nextRun:now,historyAt:null}});
     row=await db.sharedMarketSeries.findUniqueOrThrow({where});
   }
   if(enroll&&row&&row.nextRun<=now){
     await refresh(row,now,fetchPrices);
     row=await db.sharedMarketSeries.findUniqueOrThrow({where});
   }
-  const pending=enroll&&!!row&&(!row.fetchedFrom||row.fetchedFrom>start);
+  const pending=enroll&&!!row&&(!row.historyAt||!row.fetchedFrom||!!row.leaseUntil);
   const fresh=row?.updatedAt&&+now-+row.updatedAt<30*60_000;
-  if(!enroll&&(!row||!fresh||!row.fetchedFrom||row.fetchedFrom>start)){
-    return {points:await fetchPrices(input),fetchedAt:new Date().toISOString(),historyStart:input.start};
-  }
+  const from=input.start??start;
+  const direct=!enroll&&(!row||!fresh||row.requestedFrom>start);
+  const points=direct?await fetchPrices(input):row?observations(row).filter(point=>point.day>=start):[];
+  const coverage=priceCoverage(points,from,today,input.provider==='coingecko');
   return {
-    points:row?observations(row).filter(point=>point.day>=start):[],
-    fetchedAt:row?.updatedAt?.toISOString(),
-    historyStart:row?.fetchedFrom??undefined,
-    pending,
-    unavailable:!!row?.failures
+    points,fetchedAt:direct?new Date().toISOString():row?.updatedAt?.toISOString(),
+    historyStart:coverage.first,pending,unavailable:!direct&&!!row?.failures
   };
 }
 
@@ -115,7 +116,7 @@ export async function refreshSharedMarkets(fetchPrices=fetchMarket){
   });
   const due=await db.sharedMarketSeries.findMany({
     where:{nextRun:{lte:now},OR:[{leaseUntil:null},{leaseUntil:{lte:now}}]},
-    orderBy:[{nextRun:'asc'},{symbol:'asc'}],take:100,select:{provider:true,symbol:true,currency:true}
+    orderBy:[{nextRun:'asc'},{symbol:'asc'}],take:500,select:{provider:true,symbol:true,currency:true}
   });
   let updated=0,failed=0;
   const deadline=+now+30_000;
@@ -128,5 +129,7 @@ export async function refreshSharedMarkets(fetchPrices=fetchMarket){
       if(result===false)failed++;
     }));
   }
-  return {updated,failed,due:due.length};
+  const remaining=await db.sharedMarketSeries.count({where:{nextRun:{lte:new Date()}}});
+  if(remaining||failed)console.warn('Market refresh backlog',{remaining,updated,failed});
+  return {updated,failed,due:due.length,remaining};
 }

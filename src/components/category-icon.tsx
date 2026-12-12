@@ -6,7 +6,7 @@ import {
   UtensilsCrossed, WalletCards, Wifi, Wine, type LucideIcon
 } from 'lucide-react';
 
-const icons = new Map<string,LucideIcon>([
+const icons = Object.fromEntries<LucideIcon>([
   ['auto',CarFront], ['awards',Award], ['beauty',Sparkles], ['bills',ReceiptText],
   ['business: detailing',Paintbrush], ['clothing',Shirt], ['collectibles',WalletCards],
   ['debt',HandCoins], ['development',CodeXml], ['dining',UtensilsCrossed], ['dividends',Coins],
@@ -37,6 +37,7 @@ export function categoryColor(category: string) {
 }
 
 export function CategoryIcon({category}:{category:string}){
-  const Icon=icons.get(category.trim().toLowerCase())??Tag;
+  const name=category.trim().toLowerCase();
+  const Icon=Object.hasOwn(icons,name)?icons[name]:Tag;
   return <Icon className="category-icon" data-category-color={categoryColor(category)} size={16} aria-hidden="true" focusable="false"/>;
 }

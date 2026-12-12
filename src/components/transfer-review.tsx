@@ -43,21 +43,26 @@ export function TransferReview({data,busy,labelAccount,save,openEvent,analyze,pr
  const accounts=data.accounts.map(account=>account.account);
  const incomplete=issues.filter(issue=>issue.status==='incomplete').length;
  const drafts=data.transferAiReviewed;
+ const [excluded,setExcluded]=useState<string[]>([]);
+ const selected=drafts.filter(group=>!excluded.includes(group.id)).map(group=>group.id);
  const draftIds=new Set(drafts.map(group=>group.id));
  const groups=data.transferGroups.filter(group=>!draftIds.has(group.id));
  const apply=(ids:string[])=>save('transfers/apply-ai?year='+data.year,{ids});
  return <section className="panel transfer-review" aria-labelledby="transfer-review-title">
   <div className="panel-title"><div><h2 id="transfer-review-title">Transfers to complete</h2>
-   <p role="status">{incomplete} {incomplete===1?'transfer is':'transfers are'} missing a side · {issues.length-incomplete} possible {issues.length-incomplete===1?'pair':'pairs'} counted as spending and income
+   <p role="status">{data.transferGroups.length} groups · {incomplete} {incomplete===1?'transfer is':'transfers are'} missing a side · {issues.length-incomplete} possible {issues.length-incomplete===1?'pair':'pairs'} counted as spending and income
     {elsewhere>0&&<> · {elsewhere} in other years</>}</p></div>
-   {(!!data.transferAiPending.length||progress)&&<button type="button" disabled={busy} onClick={analyze}>Analyze transfers with AI</button>}
+   {data.categoryAiEnabled&&(!!data.transferAiPending.length||progress)&&<button type="button" disabled={busy} onClick={analyze}>Analyze transfers with AI</button>}
   </div>
+  {groups.some(g=>!g.target)&&<p>{groups.filter(g=>!g.target).length} groups need account evidence. Choose the other account once per recurring pattern or import its statement. AI skips groups without a reliable match.</p>}
   {progress&&<p role="status">Analyzing transfer groups · {progress.done} of {progress.total}</p>}
   {!!drafts.length&&<section aria-label="AI-reviewed transfers">
    <div className="panel-title"><h3>AI-reviewed transfers</h3>
-    <button className="primary" type="button" disabled={busy} onClick={()=>void apply(drafts.map(group=>group.id))}>Approve all and remember</button></div>
+    <button type="button" disabled={busy} onClick={()=>setExcluded(selected.length===drafts.length?drafts.map(g=>g.id):[])}>{selected.length===drafts.length?'Deselect all':'Select all'}</button>
+    <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>void apply(selected)}>Approve selected and remember ({selected.length})</button></div>
    <p>Approval saves the account pattern. Ledger links unique matching statement entries and records the account name when the other entry is missing.</p>
    <ul className="transfer-review-list">{drafts.map(group=><li key={group.id} className="transfer-review-item">
+    <label><input type="checkbox" disabled={busy} checked={selected.includes(group.id)} onChange={()=>setExcluded(old=>old.includes(group.id)?old.filter(key=>key!==group.id):[...old,group.id])}/> Include this group</label>
     <p><strong>{group.label}</strong> · {group.items.length} entries · {labelAccount(group.items[0].account)} {group.items[0].missing==='source'?'from':'to'} {labelAccount(group.target!)}</p>
     <button type="button" disabled={busy} onClick={()=>void apply([group.id])}>Approve group and remember</button>
     <button type="button" disabled={busy} onClick={()=>void save('transfers/reject-ai?year='+data.year,{id:group.id})}>Review manually</button>

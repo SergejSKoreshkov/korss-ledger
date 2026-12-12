@@ -62,7 +62,7 @@ function parseTable(filename:string,csv:string[][],scope:string,target?:Statemen
    const revolut=revolutPersonalCsv(csv,scope,hash);
    const parsed=statementRows(revolut.transactions.map(item=>item.data),'bank-revolut',scope);
    parsed.rows.forEach((row,index)=>row.line=revolut.transactions[index].line);
-   return {...parsed,warnings:revolut.warnings,summary:{...parsed.summary,bankBalances:revolut.bankBalances}};
+   return {...parsed,warnings:revolut.warnings,summary:{...parsed.summary,bankBalances:revolut.bankBalances,dailyBalances:revolut.dailyBalances}};
   }
   const swedbank = target==='bank-swedbank'?swedbankCsv(csv):null;
   if (swedbank) {

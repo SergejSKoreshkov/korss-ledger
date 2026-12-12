@@ -1,3 +1,5 @@
+import {investmentAccounts} from './evolution';
+import {D,taxDate} from './money';
 import {z} from 'zod';
 import {categorize,categoryMatchText} from './engine';
 import {state,record,type VaultWorkspace} from './vault-workspace';
@@ -8,7 +10,7 @@ const yearArgs=z.strictObject({year});
 const ruleArgs=z.strictObject({merchant:z.string().trim().min(3).max(80),category:z.string().trim().min(1).max(60)});
 export const definitions:{name:string;description:string;schema:z.ZodType;write?:boolean}[]=[
   {name:'review_summary',description:'Read review reasons and counts for a year',schema:yearArgs},
-  {name:'portfolio_summary',description:'Read portfolio value in EUR and valuation coverage',schema:z.strictObject({})},
+  {name:'portfolio_summary',description:'Read EUR investment and non-investment totals, combined account value and investment price coverage',schema:z.strictObject({})},
   {name:'merchant_review',description:'Read uncategorized merchant descriptions for a year and available categories',schema:yearArgs.extend({offset:z.number().int().min(0).default(0)})},
   {name:'add_merchant_rule',description:'Preview and request approval in Ledger for a new merchant category rule',schema:ruleArgs,write:true},
   ...workflowDefinitions
@@ -22,8 +24,13 @@ export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:str
   if(!allowed(w,name))throw Error('Permission denied');
   if(name==='portfolio_summary'){
     z.strictObject({}).parse(args);
-    const {portfolioValue,valuedAssets,unpricedAssets}=state(w,new Date().getFullYear()).statistics;
-    return {portfolioValue,valuedAssets,unpricedAssets,currency:'EUR'};
+    const asOf=taxDate(new Date().toISOString());
+    const data=state(w,Number(asOf.slice(0,4)));
+    const investing=investmentAccounts(data.events,data.accounts);
+    const total=(selected:boolean)=>data.accountValues.filter(a=>investing.has(a.account)===selected).reduce((sum,a)=>sum.plus(a.amountEur??0),D(0)).toFixed(2);
+    const holdings=data.holdings.filter(h=>investing.has(h.account));
+    return {portfolioValue:total(true),scope:'investment accounts',asOf,totalAccountValue:data.statistics.portfolioValue,
+      nonInvestmentValue:total(false),valuedAssets:holdings.filter(h=>h.value!==null).length,unpricedAssets:holdings.filter(h=>h.value===null).length,currency:'EUR'};
   }
   if(name==='review_summary'){
     const {year}=yearArgs.parse(args);

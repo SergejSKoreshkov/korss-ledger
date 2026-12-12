@@ -3,7 +3,7 @@ import {useEffect,useMemo,useState,type FormEvent} from 'react';
 import {ArrowDown,ChartNoAxesCombined,Plus,Sparkles} from 'lucide-react';
 import {accountName} from '@/lib/catalog';
 import {D} from '@/lib/money';
-import {state,type VaultWorkspace} from '@/lib/vault-workspace';
+import {state} from '@/lib/vault-workspace';
 import type {ClientVault} from '@/lib/vault-client';
 import {assignCustomView,createCustomView,customViewReport,getCustomView,linkCustomRefund,previewViewRule,
  refundPurchases,removeViewRule,reviewViewSuggestions,ruleFields,saveViewRule,undoCustomView,viewTransactions,

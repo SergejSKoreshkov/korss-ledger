@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type {state} from '@/lib/vault-workspace';
 import {accountName} from '@/lib/catalog';
@@ -41,7 +41,10 @@ export default function Balance({data,navigate,openEvent,entry,editBalance,detai
   const [selectedDay,selectDay]=useState<number|null>(null);
   const [hoveredDay,hoverDay]=useState<number|null>(null);
   const period=data.year+'-'+String(month).padStart(2,'0');
-  useEffect(()=>{selectDay(null);hoverDay(null);},[period,selected]);
+  const [inspection,setInspection]=useState({period,selected});
+  if(inspection.period!==period||inspection.selected!==selected){
+    setInspection({period,selected});selectDay(null);hoverDay(null);
+  }
   const profile=(a:string)=>data.accounts.find(p=>p.account===a);
   const registryByAccount=new Map(data.vidAccounts.filter(item=>item.account).map(item=>[item.account,item]));
   const statementAccounts=new Set(data.statementAccounts.map(item=>item.account));

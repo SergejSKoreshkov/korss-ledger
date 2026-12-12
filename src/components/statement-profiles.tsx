@@ -1,8 +1,9 @@
 'use client';
-import {useMemo,useRef,useState} from 'react';
+import {useId,useMemo,useState} from 'react';
 import {FileSpreadsheet,FolderOpen,Plus} from 'lucide-react';
 import {parseStatement} from '@/lib/parser';
 import {baseProfile,builtinStatementProfiles,fieldsFor,readStatementTable,statementInputFor,type ProfileConfig,type StatementProfile} from '@/lib/statement-profiles';
+import {requestLedgerAi} from '@/lib/category-ai-client';
 import {safeStatementColumns} from '@/lib/statement-profile-ai';
 import {prepareStatementProfile,previewImport,stageStatementProfile} from '@/lib/vault-workspace';
 import type {ClientVault} from '@/lib/vault-client';
@@ -25,10 +26,10 @@ export function StatementProfiles({vault,profiles,file,scope,busy,close,stage,re
  const [picking,setPicking]=useState(false);
  const [working,setWorking]=useState(false);
  const [error,setError]=useState('');
- const input=useRef<HTMLInputElement>(null);
+ const inputId=useId();
  const selectedFile=file??sample;
  function pick(profile:StatementProfile|null){
-  setTemplate(profile);setSample(null);setPicking(true);setError('');input.current?.click();
+  setTemplate(profile);setSample(null);setPicking(true);setError('');document.getElementById(inputId)?.click();
  }
  function reset(){setSample(null);setTemplate(null);setPicking(false);setError('');}
  async function remove(profile:StatementProfile){
@@ -62,7 +63,7 @@ export function StatementProfiles({vault,profiles,file,scope,busy,close,stage,re
    <div><h2 id="statement-profiles-title">Statement profiles</h2><p>Approved profiles detect matching files. Every import still gets a preview.</p></div>
    <button type="button" className="primary" disabled={busy||working||!!selectedFile} onClick={()=>pick(null)}><Plus size={17} aria-hidden="true"/>New profile</button>
   </div>
-  <input hidden ref={input} type="file" accept=".csv,.xls,.xlsx,.json" aria-label="Example statement"
+  <input hidden id={inputId} type="file" accept=".csv,.xls,.xlsx,.json" aria-label="Example statement"
    onChange={async event=>{
     const value=event.currentTarget.files?.[0];
     event.currentTarget.value='';
@@ -78,7 +79,7 @@ export function StatementProfiles({vault,profiles,file,scope,busy,close,stage,re
   {picking&&!selectedFile&&<div className="statement-profile-picker">
    <div><strong>{template?'Example for '+template.name:'Add a statement example'}</strong><small>CSV, XLS, XLSX or JSON · up to 15 MB</small></div>
    <div className="statement-profile-actions">
-    <button type="button" disabled={busy||working} onClick={()=>input.current?.click()}><FolderOpen size={16} aria-hidden="true"/>Choose file</button>
+    <button type="button" disabled={busy||working} onClick={()=>document.getElementById(inputId)?.click()}><FolderOpen size={16} aria-hidden="true"/>Choose file</button>
     <button type="button" disabled={working} onClick={reset}>Cancel</button>
    </div>
   </div>}
@@ -122,10 +123,11 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
  const [preview,setPreview]=useState<{summary:Preview['preview'];source:string[][];headers:string[]}|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
+ const {delimiter,headerRow,sheet,recordPath}=config;
  const layout=useMemo(()=>{
-  try{return {table:readStatementTable(file.filename,file.bytes,config),error:''};}
+  try{return {table:readStatementTable(file.filename,file.bytes,{delimiter,headerRow,sheet,recordPath}),error:''};}
   catch(error){return {table:null,error:(error as Error).message};}
- },[file,config.delimiter,config.headerRow,config.sheet,config.recordPath]); // Column mappings do not change the source table.
+ },[file,delimiter,headerRow,sheet,recordPath]); // Column mappings do not change the source table.
  const bank=config.target==='bank-csv';
  const update=(patch:Partial<ProfileConfig>)=>{setConfig(current=>({...current,...patch}));setPreview(null);setError('');};
  const mapping=(patch:Partial<ProfileConfig['mapping']>)=>update({mapping:{...config.mapping,...patch}});
@@ -139,15 +141,12 @@ function MappingEditor({file,profiles,template,vault,close,stage}:{file:MappingF
    if(!workspace.categoryAiEnabled)throw Error('Enable cloud AI in Settings before requesting a mapping.');
    return workspace.categoryOpenAiKey;
   });
-  const response=await fetch('/api/statements/ai',{method:'POST',signal:AbortSignal.timeout(20000),headers:{
-   'Content-Type':'application/json','X-Ledger-Account':vault.accountId(),...(key?{Authorization:'Bearer '+key}:{})},
-   body:JSON.stringify({columns:safeStatementColumns(layout.table.headers,layout.table.rows),preferred:selected?config.target:null})});
-  const body=await response.json();
-  if(!response.ok)throw Error(body.error??'AI mapping is unavailable.');
+  const body=await requestLedgerAi(vault,'statements/ai',{columns:safeStatementColumns(layout.table.headers,layout.table.rows),preferred:selected?config.target:null},key) as NonNullable<Awaited<ReturnType<typeof import('@/lib/statement-profile-ai').suggestStatementProfile>>>;
   if(!body.target)throw Error('The model could not identify a supported statement. Choose a format and map its columns.');
+  const target=body.target;
   const fields=(body.fields as {field:string;id:number}[]).flatMap(entry=>{
    const header=layout.table!.headers[entry.id];
-   return header&&fieldsFor(body.target).includes(entry.field)?[{field:entry.field,column:header}]:[];
+   return header&&fieldsFor(target).includes(entry.field)?[{field:entry.field,column:header}]:[];
   });
   update({target:body.target,mapping:{...config.mapping,fields,dateStyle:body.dateStyle,amountStyle:body.amountStyle,decimal:body.decimal}});
  }

@@ -47,7 +47,7 @@ export function groupTransferIssues(events:Event[],issues:TransferIssue[],year:n
     new Set(peers.map(([item])=>item.account)).size===1;
   let target=unique?peers[0][0].account:null;
   let evidence: 'matching_entries'|'savings_label'|'top_up_label'|null=unique?'matching_entries':null;
-  if(group.hint){
+  if(group.hint&&!target&&!group.items.some(item=>item.candidates.length)){
    const named=accounts.filter(({account,displayName})=>{
     if(account===first.account)return false;
     const label=categoryMatchText(displayName??account);

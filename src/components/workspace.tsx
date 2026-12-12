@@ -1,4 +1,5 @@
 'use client';
+import {GhostfolioComparison} from './ghostfolio';
 import {useEffect,useState,useMemo,useRef, type MouseEvent, type ReactNode} from 'react';
 import {LayoutDashboard,Wallet,ArrowLeftRight,ReceiptText,Landmark,Upload,Settings,Search,Plus,Download,RefreshCw,Check,AlertCircle,X,ChevronRight,LogOut,FileText,Coins,MoreHorizontal,ChartNoAxesCombined} from 'lucide-react';
 import Balance from './balance';
@@ -22,6 +23,7 @@ import {CategoryReview,type CategoryConfirmation} from './category-review';
 import {analyzeCategories,generateCategoryAlias} from '@/lib/category-ai-client';
 import {analyzeTaxReviews} from '@/lib/tax-review-ai-client';
 import {analyzeTransferGroups} from '@/lib/transfer-review-ai-client';
+import {dashboardState} from '@/lib/dashboard-state';
 import {previewImport, state} from '@/lib/vault-workspace';
 import {statementInputFor,StatementMappingRequired} from '@/lib/statement-profiles';
 import {StatementProfiles,type MappingFile} from './statement-profiles';
@@ -87,8 +89,8 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const today=taxDate(new Date().toISOString());
  const [period,setPeriod]=useState(today.slice(0,7));
  const [spendingAccount,setSpendingAccount]=useState('');
- const [startPage,setStartPage]=useState('');
- const [tab,setTab]=useState('overview'),[year,setYear]=useState(Number(today.slice(0,4))),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(0),[menu,setMenu]=useState(false);
+ const [startPage,setStartPage]=useState(()=>localStorage.getItem('korss-start')??'');
+ const [tab,setTab]=useState(workspaceView),[year,setYear]=useState(Number(today.slice(0,4))),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(0),[menu,setMenu]=useState(false);
  const dark=data?.theme==='dark';
  const dataYear=tab==='expenses'?Number(period.slice(0,4)):yearViews.includes(tab)?year:Number(today.slice(0,4));
  const activeDataYear=useRef(dataYear);
@@ -113,15 +115,13 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const [modal,setModal]=useState<{type:string;id:string}|null>(null),[preview,setPreview]=useState<{id:string;filename:string;preview:Record<string,unknown>;status:string}[]>([]),[scope,setScope]=useState('main'),[quarter,setQuarter]=useState('');
  const load=async()=>{
   const requestedYear=activeDataYear.current;
-  const next=await vault.read(workspace=>state(workspace,requestedYear));
+  const next=await vault.read(workspace=>dashboardState(workspace,requestedYear,vault.signal));
   if(activeDataYear.current===requestedYear)setData(next);
  };
  const lookup=useAssetLookup(vault,data,tab==='assets'||tab==='transactions'||tab==='taxes');
  const marketStatus=useMarketSync(vault,data,tab==='assets'||tab==='overview'||data?.backgroundMarketPrices===true,load,tab==='assets'&&portfolioRange==='all');
  useEffect(()=>{
   const restore=()=>{setTab(workspaceView());setMenu(false);setModal(null);};
-  restore();
-  setStartPage(localStorage.getItem('korss-start')??'');
   window.addEventListener('popstate',restore);
   window.addEventListener('hashchange',restore);
   return ()=>{window.removeEventListener('popstate',restore);window.removeEventListener('hashchange',restore);};
@@ -129,12 +129,13 @@ export default function Workspace({vault}:{vault:ClientVault}){
  useEffect(()=>{
   let active=true;
   activeDataYear.current=dataYear;
-  setBusy(true);
-  vault.read(workspace=>state(workspace,dataYear)).then(next=>{if(active)setData(next);})
-   .catch(error=>{if(active)setError(error.message);}).finally(()=>{if(active)setBusy(false);});
+  vault.read(workspace=>dashboardState(workspace,dataYear,vault.signal)).then(async next=>{const loaded=await next;if(active)setData(loaded);})
+   .catch(error=>{if(active)setError(error.message);});
   return ()=>{active=false;};
  },[vault,dataYear]);
- useEffect(()=>{setPage(0);},[year,transactionAccount,transactionSort]);
+ const pageKey=JSON.stringify([year,transactionAccount,transactionSort]);
+ const [lastPageKey,setLastPageKey]=useState(pageKey);
+ if(lastPageKey!==pageKey){setLastPageKey(pageKey);setPage(0);}
  useEffect(()=>{if(!message)return;const timer=setTimeout(()=>setMessage(''),5000);return()=>clearTimeout(timer);},[message]);
  async function action(work:()=>Promise<unknown>,success='Saved'){
   setBusy(true);setError('');setMessage('');
@@ -154,7 +155,10 @@ export default function Workspace({vault}:{vault:ClientVault}){
   const result=await api('imports/commit',{ids});
   setPreview(previous=>previous.filter(item=>!ids.includes(item.id)));
   const [fx]=await Promise.allSettled([api('fx/sync?all=1&year='+year,{})]);
-  const receipt=await vault.read(workspace=>importOutcome(workspace,ids,dataYear));
+  const receipt=await vault.read(async workspace=>{
+    await dashboardState(workspace,dataYear,vault.signal);
+    return importOutcome(workspace,ids,dataYear);
+  });
   setImportReceipt(receipt);
   const automatic=await vault.read(workspace=>workspace.categoryAiEnabled?(workspace.customViews??[]).filter(view=>view.autoAi).map(view=>view.id):[]);
   if(automatic.length)void (async()=>{
@@ -257,7 +261,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const activeNav=navigation.find(item=>item.id===tab);
  const navItem=(item:typeof navigation[number])=><a key={item.id} href={'#'+item.id} onClick={event=>navigateLink(event,item.id)}
   aria-current={tab===item.id?'page':undefined}><item.icon size={19} aria-hidden="true"/><span>{item.label}</span>
-  {item.id==='review'&&!!data?.groups.length&&<b>{data.groups.length}</b>}</a>;
+  {item.id==='review'&&data&&!!(data.groups.length+data.pendingCategories.length+data.aiReviewedCategories.length+data.transferGroups.length)&&<b aria-hidden="true">{data.groups.length+data.pendingCategories.length+data.aiReviewedCategories.length+data.transferGroups.length}</b>}</a>;
  async function upload(files:File[]){
   if(!files.length)return;
   setUploadErrors([]);
@@ -358,7 +362,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
   </div>
   <p className="transaction-result-count" role="status">{data?events.length.toLocaleString('en-IE')+' '+(events.length===1?'transaction':'transactions'):'Loading transactions…'}</p>
  </section>}
-   {!data||data.year!==dataYear?<Empty>{busy?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
+   {!data||data.year!==dataYear?<Empty>{!error?'Loading your workspace…':'Your workspace could not be loaded. Reload to try again.'}</Empty>:<>
    {tab==='overview'&&<>
     <OverviewHome inspect={selected=>{setPeriod(selected);setSpendingAccount('');navTo('expenses');}} data={data} today={today} navigate={navTo} addCash={()=>setModal({type:'cash-balance',id:''})}/>
     <details className="panel overview-details"><summary>Account balances and cash-flow detail</summary>
@@ -368,7 +372,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
    </>}
    {tab==='expenses'&&<SpendingHome data={data} period={period} setPeriod={setPeriod} account={spendingAccount} setAccount={setSpendingAccount} openEvent={openEvent} entry={entry}
     changeCategory={(eventId,category)=>void confirmCategory({eventId,category,learn:true})}/>}
-   {tab==='reports'&&<><CustomViews data={data} vault={vault} openEvent={openEvent} reload={load}/><ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/></>}
+   {tab==='reports'&&<><GhostfolioComparison data={data}/><CustomViews data={data} vault={vault} openEvent={openEvent} reload={load}/><ReportsHome data={data} download={path=>void download(path)} navigate={navTo}/></>}
  {tab==='accounts'&&<Accounts data={data} busy={busy} openImports={()=>navTo('imports')} compare={()=>void showComparison()} save={(path,body)=>action(()=>api(path,body))}/>}
  {tab==='assets'&&<><div className="toolbar"><button type="button" disabled={busy} onClick={()=>void showComparison(portfolioAccount)}>Compare account values</button></div>{marketStatus&&<p role="status">{marketStatus}</p>}<Evolution vault={vault} data={data} account={portfolioAccount} setAccount={setPortfolioAccount} range={portfolioRange} setRange={setPortfolioRange} lookup={lookup} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><Portfolio data={data} lookup={lookup} account={portfolioAccount} setAccount={setPortfolioAccount} openEvent={id=>setModal({type:'event',id})} edit={id=>setModal({type:'asset',id})}/><section className="panel"><div className="panel-title"><h2>Holdings</h2></div><p>Statement execution prices are dated estimates. Add newer holding prices here or save a dated provider balance under Accounts.</p><button disabled={busy} onClick={()=>action(()=>api('fx/sync?all=1&year='+year,{}),'Historical FX updated')}>Load historical FX for statement prices</button> {data.snapshotDifferences.filter(item=>!portfolioAccount||portfolioAccount===item.account).map(item=><p className="notice" key={[item.account,item.asset,item.day].join('|')}>{item.day} · {item.asset} · Statement quantity {item.reported}, reconstructed {item.computed}. Using statement balance.</p>)}<Holdings rows={visibleHoldings} lookup={lookup} accounts={data.accounts} onEdit={id=>setModal({type:'asset',id})}/></section></>}
  {tab==='transactions'&&<>
@@ -403,7 +407,10 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {tab==='taxes'&&<>
  <nav className="tax-navigation" aria-label="Tax sections">{[['readiness','Readiness'],['capital','Capital gains'],['income','Income'],['exports','Exports']].map(([id,label])=>
   <button key={id} aria-pressed={taxSection===id} onClick={()=>setTaxSection(id)}>{label}</button>)}</nav>
- {taxSection==='readiness'&&<><div className="stats"><Stat label="Share gains / losses" value={money(data.tax.stockGain)} detail="Gross sales less attributable acquisition cost"/><Stat label="Crypto gains / losses" value={money(data.tax.cryptoGain)} detail="Fiat disposals and reviewed payments"/><Stat label="Estimated capital-gains tax" value={data.tax.lines.some(l=>l.warnings.length)?'Pending review':money(data.tax.capitalTax)} detail={`${Number(data.tax.rate)*100}% rate · ${data.tax.method} method`} accent/></div><div className="notice"><AlertCircle size={18}/><span>Estimates reflect resolved records and currently available FX. {new Set(data.tax.warnings.map(item=>item.eventId)).size} records have tax warnings. The high-income 3% surcharge and progressive tax on other income require your complete annual income. Income marked “income” uses the displayed rate as a planning estimate.</span></div><div className="toolbar"><div><button onClick={()=>navTo('review')}>Open review groups</button> <button disabled={busy} onClick={()=>action(()=>api('fx/sync?year='+year,{}),'Historical FX updated')}><RefreshCw size={16}/>Fetch historical FX</button> <button onClick={()=>setModal({type:'fx',id:''})}>Add verified rate</button></div></div></>}
+ {taxSection==='readiness'&&<><section className="panel"><h2>Filing checks for {year}</h2>
+  <p>{data.groups.length} review groups · {data.taxAiReviewed.length} suggested decisions · {data.taxAiEvidence.length} evidence requests · {data.tax.warnings.length} calculation warnings</p>
+  <p>{data.tax.exportReady?'Disposal calculations available. Verify the filing period, taxpayer details and outstanding reviews before export.':'No complete disposal calculation yet. Check transactions, costs, settlement dates and exchange rates.'}</p>
+  <button onClick={()=>navTo('review')}>Open review queue</button></section><div className="stats"><Stat label="Share gains / losses" value={money(data.tax.stockGain)} detail="Gross sales less attributable acquisition cost"/><Stat label="Crypto gains / losses" value={money(data.tax.cryptoGain)} detail="Fiat disposals and reviewed payments"/><Stat label="Estimated capital-gains tax" value={data.tax.lines.some(l=>l.warnings.length)?'Pending review':money(data.tax.capitalTax)} detail={`${Number(data.tax.rate)*100}% rate · ${data.tax.method} method`} accent/></div><div className="notice"><AlertCircle size={18}/><span>Estimates reflect resolved records and currently available FX. {new Set(data.tax.warnings.map(item=>item.eventId)).size} records have tax warnings. The high-income 3% surcharge and progressive tax on other income require your complete annual income. Income marked “income” uses the displayed rate as a planning estimate.</span></div><div className="toolbar"><div><button onClick={()=>navTo('review')}>Open review groups</button> <button disabled={busy} onClick={()=>action(()=>api('fx/sync?year='+year,{}),'Historical FX updated')}><RefreshCw size={16}/>Fetch historical FX</button> <button onClick={()=>setModal({type:'fx',id:''})}>Add verified rate</button></div></div></>}
  {taxSection==='exports'&&<section className="panel"><h2>Tax exports</h2><p>Drafts and supporting evidence for {year}.</p><div className="toolbar"><div><select aria-label="Export period" value={quarter} onChange={e=>setQuarter(e.target.value)}><option value="">Annual DK</option>{[1,2,3,4].map(q=><option value={q} key={q}>Quarter {q}</option>)}</select> <button onClick={()=>download('export/dk')}><Download size={16}/>DK XML draft</button> <button onClick={()=>download('export/tax')}>Workings CSV</button> <button onClick={()=>download('export/evidence')}>Evidence snapshot</button> <button onClick={()=>download('export/income')}>Income worksheet</button></div></div>
  <p>Validate the DK XML draft in VID EDS before submitting. Retain the source statements with the evidence snapshot.</p></section>}
  {taxSection==='capital'&&<><section className="panel table-wrap"><div className="panel-title"><h2>Capital gains</h2><span className="badge">DK · {year}</span></div><table><thead><tr><th>Receipt date</th><th>Asset</th><th>Proceeds</th><th>Acquisition cost</th><th>Gain / loss</th><th>Status</th></tr></thead><tbody>{data.tax.lines.map(l=><tr key={l.eventId}><td>{l.date}</td><td><button className="table-link" onClick={()=>openEvent(l.eventId)}>{l.symbol}</button><small>{nice(l.type)}</small></td><td>{money(l.proceeds)}</td><td>{money(l.cost)}</td><td className={Number(l.gain)<0?'negative':'positive'}>{money(l.gain)}</td><td><span className={'badge '+(l.warnings.length?'amber':'success')}>{l.warnings.length?'Review':'Calculated'}</span></td></tr>)}</tbody></table>{!data.tax.lines.length&&<Empty>No ordinary-account disposals in this year.</Empty>}</section><div className="quarter-grid">{data.tax.quarters.map(q=><div key={q.quarter}><strong>Q{q.quarter}</strong><span>{money(q.gain)} taxable gain</span><small>{q.quarterlyRequired?'Quarterly DK required':'Annual filing threshold applies'}</small></div>)}</div></>}
@@ -496,7 +503,11 @@ export default function Workspace({vault}:{vault:ClientVault}){
    },path.startsWith('review/ai-approve')?'AI-reviewed tax decisions approved':'Saved')}/>}
  </>}
  {tab==='settings'&&<>
- <section className="panel"><h2>Market prices</h2>
+ <section className="panel"><h2>Privacy and external access</h2>
+  <p>Your private key stays in this browser. Ledger stores encrypted workspace data. While you use the dashboard, price lookups share instrument identifiers, currencies and requested dates with Ledger and market providers.</p>
+  <p>Cloud AI sends selected labels, column information, evidence types or prompts through Ledger to OpenAI. Ledger receives your personal API key during these requests. MCP shares results for authorized tools with your connected assistant and asks before saving changes.</p>
+  </section>
+  <section className="panel"><h2>Market prices</h2>
   <label><input type="checkbox" checked={data.backgroundMarketPrices} disabled={busy}
     onChange={event=>void action(()=>api('market/background-preference',{enabled:event.target.checked}))}/> Refresh my instruments while signed out</label>
   <p>Ledger adds market identifiers and starting years to a shared price catalog. The catalog contains no account links, balances, or trades. Turning this off stops new requests from this workspace. Shared price history remains available.</p>

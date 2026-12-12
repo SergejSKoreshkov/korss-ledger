@@ -1,3 +1,7 @@
+import {priceCoverage} from './coverage';
+import {resolveMarket} from './market-feeds';
+import {builtinStatementProfiles} from './statement-profiles';
+import {customViewReport,viewTransactions,getCustomView} from './custom-views';
 import {z} from 'zod';
 import {categoryMatchText} from './engine';
 import {taxDate,D} from './money';
@@ -39,7 +43,20 @@ const datedAccount=z.strictObject({...pageArgs,date:z.iso.date(),account:identif
 const today=()=>taxDate(new Date().toISOString());
 const todayYear=()=>Number(taxDate(new Date().toISOString()).slice(0,4));
 
+const transferRule=z.strictObject({year,groupId:token,account:accountName});
+const mapping=z.strictObject({key:identifier,symbol:z.string().regex(/^[A-Za-z0-9.^=-]{1,48}$/),currency:z.string().regex(/^[A-Z]{3}$/)});
+const yearPage=z.strictObject({year,offset});
 export const workflowDefinitions=[
+ {name:'list_transfer_groups',description:'Read unresolved transfer groups, labels, candidate accounts and counts for a year',schema:yearPage},
+ {name:'list_transfer_rules',description:'Read remembered transfer patterns and account routes',schema:z.strictObject(pageArgs)},
+ {name:'remember_transfer_group',description:'Request approval to save a recurring transfer route across years and future imports',schema:transferRule,write:true},
+ {name:'remove_transfer_rule',description:'Request approval to remove a saved transfer pattern',schema:ruleId,write:true},
+ {name:'list_price_coverage',description:'Read feed mappings, observation dates and possible gaps by instrument',schema:z.strictObject(pageArgs)},
+ {name:'set_market_mapping',description:'Request approval to replace a market symbol and currency and invalidate cached feed prices',schema:mapping,write:true},
+ {name:'list_statement_profiles',description:'Read statement profile names, version and supported formats',schema:z.strictObject(pageArgs)},
+ {name:'list_custom_views',description:'Read custom report names and group definitions',schema:z.strictObject(pageArgs)},
+ {name:'custom_view_summary',description:'Read spending and income totals by custom report group',schema:z.strictObject({year,id:identifier})},
+ {name:'review_progress',description:'Read pending and AI-reviewed group counts for tax, transfers and categories',schema:z.strictObject({year})},
  {name:'create_manual_account',description:'Request Ledger approval to create a manual EUR cash account with a dated opening balance',schema:createCashAccount,write:true},
  {name:'set_manual_cash_balance',description:'Request Ledger approval to reconcile a tracked account to a dated actual EUR cash balance',schema:updateCashBalance,write:true},
  {name:'remove_manual_cash_balance',description:'Request Ledger approval to remove the manual cash balance from a tracked account',schema:accountArgs,write:true},
@@ -110,6 +127,63 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  const api=workspaceActions({update:async operation=>operation(w)} as ClientVault);
 
  switch(name){
+ case 'list_transfer_groups':
+   return page(data.transferGroups.map(g=>({id:g.id,label:g.label,account:g.items[0].account,missing:g.items[0].missing,
+     count:g.items.length,candidate:g.target,evidence:g.evidence,canRemember:g.canRemember})),from);
+ case 'list_transfer_rules':
+   return page(Object.entries(data.transferRules).map(([id,rule])=>({id,...rule})),from);
+ case 'remember_transfer_group':{
+   const {year,groupId,account}=transferRule.parse(args);
+   const group=data.transferGroups.find(g=>g.id===groupId);
+   if(!group?.canRemember||account===group.items[0].account||!data.accounts.some(a=>a.account===account))throw Error('Check the transfer group and other account.');
+   const item=group.items[0];
+   const route=item.missing==='source'?[account,item.account]:[item.account,account];
+   if(!approve('Remember “'+group.label+'” from '+route[0]+' to '+route[1]+'? Applies to '+group.items.length+' entries in '+year+', other years and future matches.'))throw Error('User declined');
+   return api('transfers/remember?year='+year,{id:groupId,account});
+ }
+ case 'remove_transfer_rule':{
+   const {id}=ruleId.parse(args);
+   const rule=data.transferRules[id];
+   if(!rule)throw Error('Unknown rule');
+   if(!approve('Remove “'+rule.label+'” between '+rule.account+' and '+rule.target+' across all years?'))throw Error('User declined');
+   return api('transfers/remove-rule',{id});
+ }
+ case 'list_price_coverage':{
+   const first=new Map<string,string>();
+   for(const event of data.events)for(const leg of event.legs)if(!first.has(leg.asset))first.set(leg.asset,taxDate(event.date));
+   const result=page([...first].filter(([key])=>key!=='cash:EUR'),from);
+   return {...result,items:result.items.map(([key,start])=>{
+     const series=w.marketSeries?.[key];
+     const {gaps,...dates}=priceCoverage(series?.points??[],start,today(),key.startsWith('crypto:'));
+     return {key,start,...dates,feed:series?.request??null,gapCount:gaps.length,gaps:gaps.slice(0,5)};
+   })};
+ }
+ case 'set_market_mapping':{
+   const {key,symbol,currency}=mapping.parse(args);
+   const config=data.assets.find(item=>item.key===key);
+   if(!config||key.startsWith('cash:')||key.startsWith('crypto:')&&currency!=='EUR'||!resolveMarket(key,[currency],symbol))throw Error('Invalid instrument mapping');
+   if(!approve('Map '+key+' to '+symbol+' ('+currency+') and discard its cached provider prices? Ledger will request new prices from the provider.'))throw Error('User declined');
+   const prior=w.assets.find(a=>a.key===key);
+   if(prior)Object.assign(prior,{marketSymbol:symbol,marketCurrency:currency});
+   else w.assets.push({...config,marketSymbol:symbol,marketCurrency:currency});
+   if(w.marketSeries)delete w.marketSeries[key];
+   record(w,'market.mapping',{key,symbol,currency});
+   return {ok:true};
+ }
+ case 'list_statement_profiles':
+   return page([...builtinStatementProfiles,...data.statementProfiles].map(({id,name,version,target,input})=>({id,name,version,target,input})),from);
+ case 'list_custom_views':
+   return page(data.customViews.map(({id,name,direction,groups})=>({id,name,direction,groups})),from);
+ case 'custom_view_summary':{
+   const {id}=z.object({id:identifier}).parse(args);
+   const {groups,income,spending,missing}=customViewReport(getCustomView(w,id),viewTransactions(w,data),{account:'',month:''});
+   return {year:y,groups,income,spending,missing};
+ }
+ case 'review_progress':
+   return {year:y,taxGroups:data.groups.length,taxSuggestions:data.taxAiReviewed.length,taxEvidence:data.taxAiEvidence.length,
+     transferGroups:data.transferGroups.length,transferSuggestions:data.transferAiReviewed.length,manualCategoryGroups:data.pendingCategories.length,
+     categorySuggestionsAllYears:data.aiReviewedCategories.length};
+
  case 'create_manual_account':{
    const input=createCashAccount.parse(args);
    if(input.recordedOn>today())throw Error('Choose today or an earlier date');
