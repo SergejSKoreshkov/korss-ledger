@@ -158,5 +158,5 @@ function createClientVault(key: VaultKey, onLock: () => void) {
     await post('logout');
   }
 
-  return {read, update, lock, signOut, accountId: () => accountId};
+  return {read, update, lock, signOut, signal:controller.signal, accountId: () => accountId};
 }

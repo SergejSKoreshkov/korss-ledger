@@ -5,6 +5,7 @@ import {identifyRows} from './duplicates';
 import {budgetCategory,budgetDirection,calculateYear, categoryMatchText, defaultCategories, defaultIncomeCategories, expenseSummary, incomeSummary, isBudgetIncome, positions, type CategoryRule} from './engine';
 import {bankPersonalCategoryHint,bankStatementCategory,categoryBasis,categorySuggestionKey,maskedRevolutTopUp,reusableMerchant,safeMerchantHint,swedbankCardMerchantHint,type CategoryDirection,type CategorySuggestion} from './category-matching';
 import {fxLookup,type FxLookup} from './fx';
+import {revolutMerchantHint} from './category-matching';
 import {D, taxDate} from './money';
 import {monthlySpending} from './health';
 import {cashPrices, importedPrices} from './market-import';
@@ -71,6 +72,7 @@ export type VaultWorkspace = {
   accountValuations?: AccountValuation[];
   datedValuations?:boolean;
   cashBalances?: CashBalance[];
+  previousCashBalances?:CashBalance[];
   imports: ImportBatch[];
   identities: {key: string; fingerprint: string}[];
   rows: (SourceRow & {batchId: string})[];
@@ -127,13 +129,14 @@ export function trackedBankAccount(workspace:VaultWorkspace,scope:string,number:
   return exists ? match : workspace.bankAccounts?.[hash(number)]??bankAccountKey(scope,number);
 }
 
-function bankSnapshots(workspace:VaultWorkspace) {
+function bankSnapshots(workspace:VaultWorkspace,daily=false,end="9999-12-31") {
   const snapshots=new Map<string,BankBalance & {ledgerAccount:string}>();
   for (const batch of workspace.imports) {
     if(batch.status!=='committed')continue;
-    for(const entry of balancesIn(batch.preview.bankBalances)){
+    for(const entry of balancesIn(batch.preview.dailyBalances??batch.preview.bankBalances)){
+      if(entry.date>end)continue;
       const ledgerAccount=trackedBankAccount(workspace,batch.scope,entry.account);
-      const key=ledgerAccount+'|'+entry.currency;
+      const key=ledgerAccount+'|'+entry.currency+(daily?'|'+entry.date:'');
       const previous=snapshots.get(key);
       if(!previous||entry.date>previous.date||entry.date===previous.date&&entry.position==='closing'&&(entry.bookedAt??'')>=(previous.bookedAt??'')){
         snapshots.set(key,{...entry,ledgerAccount});
@@ -504,6 +507,7 @@ export function markSavedSnapshot(workspace:VaultWorkspace){
   snapshots.set(workspace,new Map());
   return workspace;
 }
+export function snapshotCache(workspace:VaultWorkspace){return snapshots.get(workspace);}
 export function state(workspace:VaultWorkspace,year:number){
   const cache=snapshots.get(workspace);
   const day=taxDate(new Date().toISOString());
@@ -643,36 +647,64 @@ function calculateState(workspace: VaultWorkspace, year: number) {
     const prior = latestReferences.get(point.key);
     if(!prior||point.day>=prior.day)latestReferences.set(point.key,point);
   }
-  const bankBalances=bankSnapshots(workspace);
-  const positionMap=new Map(positions(events).map(position=>[position.account+'|'+position.key,position]));
-  for(const balance of bankBalances){
-    const account=balance.ledgerAccount,key='cash:'+balance.currency;
-    let quantity=D(balance.amount);
-    for(const event of events){
-      if(event.account!==account)continue;
-      const day=taxDate(event.date);
-      if(balance.bookedAt?event.date<=balance.bookedAt:day<balance.date||day===balance.date&&balance.position==='closing')continue;
-      for(const leg of event.legs)if(leg.asset===key)quantity=quantity.plus(leg.quantity);
-    }
-    positionMap.set(account+'|'+key,{account,key,quantity:quantity.toFixed(),warning:null});
-  }
+  const bankBalances=bankSnapshots(workspace,false,today);
   const manualBalances=new Map((workspace.cashBalances??[]).map(balance=>[balance.account,balance]));
   const activeManualBalances=new Map<string,CashBalance>();
-  for(const [account,balance] of manualBalances){
-    if(absorbed.has(account))continue;
-    if(bankBalances.some(bank=>bank.ledgerAccount===account&&bank.currency==='EUR'&&bank.date>balance.recordedOn))continue;
-    const included=new Set(balance.includedManualEntries);
-    let quantity=D(balance.amountEur);
-    for(const event of events){
-      if(event.account!==account)continue;
-      const day=taxDate(event.date);
-      const newSameDay=day===balance.recordedOn&&event.rawKind==='manual'&&!included.has(event.id);
-      if(day<=today&&(day>balance.recordedOn||newSameDay)){
-        for(const leg of event.legs)if(leg.asset==='cash:EUR')quantity=quantity.plus(leg.quantity);
-      }
+  const anchors=bankSnapshots(workspace,true,today).map(b=>({...b,manual:undefined as CashBalance|undefined}));
+  for(const manual of [...workspace.previousCashBalances??[],...manualBalances.values()]){
+    if(absorbed.has(manual.account)||manual.recordedOn>today)continue;
+    anchors.push({ledgerAccount:manual.account,account:manual.account,currency:'EUR',position:'closing',
+      date:manual.recordedOn,amount:manual.amountEur,manual});
+  }
+  // Corrections belong exclusively to valuation. They never enter tax, budget or funding.
+  const valuationEvents=events.filter(e=>taxDate(e.date)<=today);
+  const lastActivity=new Map<string,string>();
+  const movements=new Map<string,{event:Event;day:string;amount:string}[]>();
+  for(const event of valuationEvents){
+    const day=taxDate(event.date);
+    if(event.legs.length)lastActivity.set(event.account,day);
+    for(const leg of event.legs){
+      if(!leg.asset.startsWith('cash:'))continue;
+      const key=event.account+'|'+leg.asset;
+      const list=movements.get(key)??[];
+      list.push({event,day,amount:leg.quantity});movements.set(key,list);
     }
-    activeManualBalances.set(account,balance);
-    positionMap.set(account+'|cash:EUR',{account,key:'cash:EUR',quantity:quantity.toFixed(),warning:null});
+  }
+  const runningCash=new Map<string,{index:number;value:ReturnType<typeof D>}>();
+  for(const anchor of anchors.sort((a,b)=>a.date.localeCompare(b.date)||Number(!!a.manual)-Number(!!b.manual))){
+    const {ledgerAccount:account,currency,date:day,manual}=anchor;
+    const asset='cash:'+currency,key=account+'|'+asset;
+    const list=movements.get(key)??[];
+    const cursor=runningCash.get(key)??{index:0,value:D(0)};
+    const included=new Set(manual?.includedManualEntries);
+    let additional=D(0);
+    while(cursor.index<list.length){
+      const item=list[cursor.index];
+      if(item.day>day||item.day===day&&(anchor.position==='opening'||anchor.bookedAt&&item.event.date>anchor.bookedAt))break;
+      cursor.value=cursor.value.plus(item.amount);
+      cursor.index++;
+    }
+    if(manual){
+      for(let i=cursor.index-1;i>=0&&list[i].day===day;i--){
+        const {event,amount}=list[i];
+        if(event.rawKind==='manual'&&!included.has(event.id))additional=additional.plus(amount);
+      }
+      activeManualBalances.set(account,manual);
+    }else if(currency==='EUR')activeManualBalances.delete(account);
+    const adjustment=D(anchor.amount).plus(additional).minus(cursor.value);
+    cursor.value=cursor.value.plus(adjustment);runningCash.set(key,cursor);
+    if(day>(lastActivity.get(account)??''))lastActivity.set(account,day);
+    if(!adjustment.isZero()||D(anchor.amount).isZero())valuationEvents.push({
+      account,id:'anchor:'+key+':'+day+':'+Number(!!manual),date:day+'T12:00:00Z',description:'Balance reconciliation',
+      symbol:currency,currency,assetClass:'cash',kind:'OTHER',quantity:adjustment.toFixed(),gross:'0',fee:'0',
+      valueEur:null,sourceIds:[],warnings:[],rawKind:'balance-anchor',legs:[{asset,quantity:adjustment.toFixed()}]
+    });
+  }
+  valuationEvents.sort((a,b)=>a.date.localeCompare(b.date));
+  const positionMap=new Map(positions(valuationEvents).map(position=>[position.account+'|'+position.key,position]));
+  for(const anchor of anchors){
+    const key='cash:'+anchor.currency,account=anchor.ledgerAccount,id=account+'|'+key;
+    if(!positionMap.has(id))positionMap.set(id,{key,account,quantity:'0',warning:null});
   }
   const holdings = [...positionMap.values()].map(position => {
     const setting = assets.find(item => item.key === position.key);
@@ -697,7 +729,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   }
   const currentMarkets=new Map<string,string>();
   for(const holding of holdings){
-    if(holding.key.startsWith('cash:')||holding.value===null||!holding.asOf||!/^(Yahoo Finance|CoinGecko|Kraken|Frankfurter \/ ECB market FX)/.test(holding.provider))continue;
+    if(holding.key.startsWith('cash:')||holding.value===null||!holding.asOf)continue;
     const day=holding.asOf.slice(0,10);
     if(day>(currentMarkets.get(holding.account)??''))currentMarkets.set(holding.account,day);
   }
@@ -705,7 +737,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const accountValues=accounts.map(({account})=>{
     const saved=recorded.get(account);
     const manualBalance=activeManualBalances.get(account);
-    const report=saved&&(currentMarkets.get(account)??'')<=saved.recordedOn&&
+    const report=saved&&!bankBalances.some(bank=>bank.ledgerAccount===account&&bank.date===saved.recordedOn&&bank.position==='closing'&&!holdings.some(h=>h.account===account&&!h.key.startsWith('cash:')))&&(lastActivity.get(account)??'')<=saved.recordedOn&&(currentMarkets.get(account)??'')<=saved.recordedOn&&
       (!manualBalance||saved.recordedOn>manualBalance.recordedOn)?saved:null;
     const reconstructed=holdingsValue.get(account)?.toFixed(2)??null;
     return {account,tracked:trackedAccounts.has(account),amountEur:report?.amountEur??reconstructed,reconstructed,report,savedReport:saved??null,manualBalance:manualBalances.get(account)??null,usesManualBalance:!!manualBalance&&!report};
@@ -749,6 +781,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
     const party=source?.data.CategoryMerchant||source?.data.Counterparty;
     const local=direction==='income'&&source?.format.startsWith('bank-')?bankPersonalCategoryHint(source.data.Description):null;
     const merchant=local?.merchant||safeMerchantHint(party||(source?.format==='cdc-card'?source.data['Transaction Description']:undefined))||
+      (source?.format==='bank-revolut'&&source.data.ProviderType==='card payment'?revolutMerchantHint(source.data.Description):null)||
       (source?.format==='bank-swedbank'?swedbankCardMerchantHint(party,source.data.Description):null);
     const key=merchant?categorySuggestionKey(direction,merchant):null;
     const saved=key?workspace.categorySuggestions?.[key]:undefined;
@@ -796,7 +829,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const aiReviewedCategories=[...aiReviewed.values()].sort((a,b)=>Number(a.confidence==='high')-Number(b.confidence==='high')||Number(b.proposed)-Number(a.proposed));
   return {
     year, years: [...new Set(events.flatMap(e => [Number(taxDate(e.date).slice(0,4)),Number((e.receiptDay??taxDate(e.date)).slice(0,4))]).concat(year))].sort((a,b) => b-a),
-    events, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, valuationEvents, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
     categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,backgroundMarketPrices:workspace.backgroundMarketPrices===true,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],customViews:workspace.customViews??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([

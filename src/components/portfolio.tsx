@@ -97,14 +97,14 @@ function AllocationPie({ranking,grouping,lookup,accountLabel,inspect}:{
   setSelected(selected===slice.id?null:slice.id);
   if(grouping==='instrument'&&!slice.other&&selected!==slice.id)inspect(slice.key);
  }
- let start=0;
+ const boundaries=slices.reduce<number[]>((points,slice)=>[...points,Math.min(100,points[points.length-1]+slice.percent)],[0]);
  return <div className="allocation-layout">
   <figure className="allocation-figure">
    <svg viewBox="0 0 240 240" className="allocation-pie" aria-hidden="true" focusable="false" onPointerLeave={()=>setHovered(null)}>
     {slices.map((slice,index)=>{
-     const end=index===slices.length-1?100:Math.min(100,start+slice.percent);
+     const start=boundaries[index],end=index===slices.length-1?100:boundaries[index+1];
      const path='M120 120 L'+piePoint(start)+' A115 115 0 '+(end-start>50?1:0)+' 1 '+piePoint(end)+' Z';
-     start=end;
+
      const props={className:'allocation-slice',fill:slice.color,'data-dimmed':!!active&&active.id!==slice.id,
       onPointerEnter:(event:React.PointerEvent)=>{if(event.pointerType==='mouse')setHovered(slice.id);},onClick:()=>select(slice)};
      const title=<title>{name(slice)} · {slice.percent.toFixed(1)}% · {euro(Number(slice.value))}</title>;

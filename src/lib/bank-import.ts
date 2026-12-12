@@ -1,4 +1,4 @@
-import {D,dateText} from './money';
+import {D,dateText,taxDate} from './money';
 import type {Row} from './types';
 
 export function xmlObject(value: unknown): Record<string, unknown> {
@@ -28,7 +28,7 @@ function bankDate(value: string) {
   return day;
 }
 
-export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount'&&name!=='CategoryMerchant');
+export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount'&&name!=='CategoryMerchant'&&name!=='EffectiveBooking');
 const bankAccountNumber=(value:string)=>value.replace(/\s/g,'').toUpperCase();
 
 function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = '', counterparty = '', merchant = ''): Row {
@@ -57,10 +57,28 @@ export function bankCsv(columns: string[][]): Row[] | null {
 
 export const revolutPersonalFields=['Type','Product','Started Date','Completed Date','Description','Amount','Fee','Currency','State','Balance'];
 
+// Offset-free personal exports use the workspace calendar. Preserve the legacy
+// timestamp in the fingerprint so saved classifications survive the upgrade.
+const localTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Riga',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'});
+function localBooking(utc:string){
+  const wall=Date.parse(utc);
+  let instant=wall;
+  for(let n=0;n<3;n++){
+    const local=Date.parse(localTime.format(new Date(instant)).replace(' ','T')+'Z');
+    const delta=Math.floor(wall/1000)*1000-local;
+    if(!delta)break;
+    instant+=delta;
+    if(n===2)throw Error('Check the local booking time during the daylight saving change.');
+  }
+  const result=new Date(instant).toISOString();
+  return result;
+}
+
 export function revolutPersonalCsv([header,...entries]:string[][],scope:string,hash:(input:string)=>string) {
   if(revolutPersonalFields.some(column=>!header.includes(column)))throw Error('Map all required Revolut Personal columns.');
   const transactions:{data:Row;line:number}[]=[];
   const snapshots=new Map<string,BankBalance>();
+  const closes=new Map<string,{balance:BankBalance;prior:string}[]>();
   const ownTransfers=new Map<string,Row[]>();
   let skipped=0;
   let unknownTypes=0;
@@ -93,17 +111,34 @@ export function revolutPersonalCsv([header,...entries]:string[][],scope:string,h
     const transferKey=JSON.stringify([scope,started,description,currency,amount.abs().toFixed()]);
     const reference=type==='transfer'?'revolut-'+hash(transferKey):'';
     const row=bankRow(completed,net.toFixed(),currency,description,account,reference,kind,'',merchant);
-    Object.assign(row,{Account:account,BookedAt:bookedAt,StartedAt:started,Product:product,ProviderType:type,ProviderFee:fee.toFixed()});
+    const effective=/Z$|[+-]\d{2}:\d{2}$/.test(completed)?bookedAt:localBooking(bookedAt);
+    Object.assign(row,{Account:account,BookedAt:bookedAt,EffectiveBooking:effective,StartedAt:started,Product:product,ProviderType:type,ProviderFee:fee.toFixed()});
     transactions.push({data:row,line:index+2});
     if(type==='transfer'){
       const group=ownTransfers.get(transferKey)??[];
       group.push(row);
       ownTransfers.set(transferKey,group);
     }
-    const key=JSON.stringify([account,currency]);
-    if((snapshots.get(key)?.bookedAt??'')<=bookedAt){
-      snapshots.set(key,{account,currency,date:row.Date,bookedAt,amount:D(balanceText).toFixed(),position:'closing'});
+    const date=taxDate(effective);
+    const key=JSON.stringify([account,currency,date]);
+    const balance:BankBalance={account,currency,date,bookedAt:effective,amount:D(balanceText).toFixed(),position:'closing'};
+    const prev=closes.get(key);
+    const item={balance,prior:D(balanceText).minus(amount).plus(fee).toFixed()};
+    if(!prev||prev[0].balance.bookedAt!<effective)closes.set(key,[item]);
+    else if(prev[0].balance.bookedAt===effective)prev.push(item);
+  }
+  let ambiguous=0;
+  for(const [key,items] of closes){
+    // A chain of simultaneous bookings ends at the unmatched resulting balance.
+    const delta=new Map<string,number>();
+    for(const {prior,balance} of items){
+      delta.set(prior,(delta.get(prior)??0)-1);
+      delta.set(balance.amount,(delta.get(balance.amount)??0)+1);
     }
+    const ends=[...delta].filter(([,n])=>n>0);
+    const terminal=ends.length===1&&ends[0][1]===1?items.find(i=>i.balance.amount===ends[0][0]):undefined;
+    if(items.length===1||terminal)snapshots.set(key,(terminal??items[0]).balance);
+    else ambiguous++;
   }
   for(const group of ownTransfers.values()){
     const out=group.find(row=>D(row.Amount).lt(0));
@@ -115,9 +150,12 @@ export function revolutPersonalCsv([header,...entries]:string[][],scope:string,h
     incoming.CounterpartyAccount=out.Account;
   }
   const warnings=[];
+  if(ambiguous)warnings.push(ambiguous+' daily balances skipped because simultaneous bookings have ambiguous closing balances. Check account reconciliation.');
   if(skipped)warnings.push(skipped+' Revolut entries skipped because they were pending, reverted, or otherwise incomplete.');
   if(unknownTypes)warnings.push(unknownTypes+' completed Revolut entries used an unfamiliar transaction type. Review their spending or income classification.');
-  return {transactions,bankBalances:[...snapshots.values()],warnings};
+  const dailyBalances=[...snapshots.values()].sort((a,b)=>a.bookedAt!.localeCompare(b.bookedAt!));
+  const bankBalances=[...new Map(dailyBalances.map(b=>[JSON.stringify([b.account,b.currency]),b])).values()];
+  return {transactions,bankBalances,dailyBalances,warnings};
 }
 
 export function bankXml(document: Record<string, unknown>): Row[] | null {

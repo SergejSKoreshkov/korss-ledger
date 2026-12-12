@@ -41,6 +41,13 @@ export function reusableMerchant(description:string) {
   &&/\p{L}/u.test(identity)?identity:'';
 }
 
+export function revolutMerchantHint(label:string){
+ // Never send card numbers, payment references, full URLs or personal transfer memos.
+ if(/@|https?:|www\.|[<>]|\d{5,}/iu.test(label))return null;
+ const cleaned=label.replace(/(?:\s+|[#*])\d{1,4}\s*$/u,'').trim();
+ return cleaned.length>=4?safeMerchantHint(cleaned):null;
+}
+
 export function safeMerchantHint(party:string|undefined) {
  if(!party||party.length>90||/\d|@|https?:|www\.|[<>]|\r|\n/i.test(party))return null;
  const hint=categoryMatchText(party);

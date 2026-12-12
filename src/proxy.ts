@@ -9,6 +9,7 @@ export function contentSecurityPolicy(nonce: string, dev = process.env.NODE_ENV 
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: blob: https://assets.coingecko.com https://coin-images.coingecko.com",
     "connect-src 'self' https://api.frankfurter.dev http://127.0.0.1:43871",
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

@@ -100,8 +100,8 @@ export function reconcileAccountValues(workspace:VaultWorkspace,year:number){
   const missing=positions.filter(position=>position.value===null);
   const saved=item.savedReport;
   const anchoredCash=!!item.manualBalance||data.statementAccounts.some(statement=>statement.account===item.account);
-  const sameDay=saved&&investing.has(item.account)&&!anchoredCash?
-   evolution(data.events,data.referencePrices,saved.recordedOn,1,item.account)[0]:null;
+  const sameDay=saved&&(investing.has(item.account)||anchoredCash)?
+   evolution(data.valuationEvents,data.referencePrices,saved.recordedOn,1,item.account)[0]:null;
   const reportIsCurrent=!!saved&&saved.recordedOn===taxDate(new Date().toISOString());
   const comparison=reportIsCurrent?item.reconstructed:sameDay?.value??null;
   const comparisonMissing=reportIsCurrent?missing.length:sameDay?.missing??0;

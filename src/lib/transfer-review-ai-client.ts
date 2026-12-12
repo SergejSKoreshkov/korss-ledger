@@ -7,20 +7,21 @@ export async function analyzeTransferGroups(vault:ClientVault,year:number,onProg
  const {groups,key}=await vault.read(workspace=>({groups:state(workspace,year).transferAiPending,key:workspace.categoryOpenAiKey}));
  const staged=new Map<string,boolean>();
  onProgress(0,groups.length);
- try{
+ const checkpoint=async()=> {
+  if(staged.size)await vault.update(workspace=>{
+   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)throw Error('The OpenAI API key changed. Run transfer analysis again.');
+   workspace.transferAiAccepted??={};
+   for(const [id,suggest] of staged)workspace.transferAiAccepted[id]??=suggest;
+  });
+ };
   for(let offset=0;offset<groups.length;offset+=16){
    const batch=groups.slice(offset,offset+16);
    const entries=batch.map((group,id)=>({id,evidence:group.evidence,count:group.items.length}));
    const output=transferAiOutput.parse(await requestLedgerAi(vault,'transfers/ai',{entries},key));
    const matched=new Map(output.map(item=>[item.id,item.suggest]));
    batch.forEach((group,index)=>staged.set(group.id,matched.get(index)===true));
+   await checkpoint();
    onProgress(staged.size,groups.length);
   }
- }finally{
-  if(staged.size)await vault.update(workspace=>{
-   if(workspace.categoryOpenAiKey!==key)throw Error('The OpenAI API key changed. Run transfer analysis again.');
-   workspace.transferAiAccepted??={};
-   for(const [id,suggest] of staged)workspace.transferAiAccepted[id]??=suggest;
-  });
- }
+
 }

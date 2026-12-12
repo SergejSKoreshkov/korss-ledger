@@ -7,7 +7,15 @@ export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress
  const {pending,key}=await vault.read(workspace=>({pending:state(workspace,year).taxAiPending,key:workspace.categoryOpenAiKey}));
  const staged=new Map<string,TaxAiSuggestion>();
  onProgress(0,pending.length);
- try {
+ const checkpoint=async()=> {
+  if(staged.size)await vault.update(workspace=>{
+   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key)throw Error('The OpenAI API key changed. Run tax review again.');
+   workspace.taxAiSuggestions??={};
+   for(const [id,decision] of staged){
+    if(!Object.hasOwn(workspace.taxAiSuggestions,id))workspace.taxAiSuggestions[id]=decision;
+   }
+  });
+ };
   for(let offset=0;offset<pending.length;offset+=16){
    const batch=pending.slice(offset,offset+16);
    const entries=batch.map(({evidence},id)=>({evidence,id}));
@@ -19,15 +27,8 @@ export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress
     staged.set(candidate.id,candidate.treatment&&decision?.treatment===candidate.treatment?candidate.treatment:
       focus&&candidate.steps.includes(focus)?{focus}:null);
    }
+   await checkpoint();
    onProgress(staged.size,pending.length);
   }
- } finally {
-  if(staged.size)await vault.update(workspace=>{
-   if(workspace.categoryOpenAiKey!==key)throw Error('The OpenAI API key changed. Run tax review again.');
-   workspace.taxAiSuggestions??={};
-   for(const [id,decision] of staged){
-    if(!Object.hasOwn(workspace.taxAiSuggestions,id))workspace.taxAiSuggestions[id]=decision;
-   }
-  });
- }
+
 }

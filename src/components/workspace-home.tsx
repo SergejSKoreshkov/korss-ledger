@@ -81,10 +81,16 @@ export function OverviewHome({data, today, navigate, addCash,inspect}:{inspect:(
       ? eur.format(accounts.reduce((sum,account)=>sum+Number(account.amountEur??0),0))
       : 'Not priced yet';
   }
+  const stale=data.holdings.filter(item=>item.stale).length;
+  const differences=data.accountValues.filter(item=>item.savedReport&&item.reconstructed!==null&&
+    item.report&&Number(item.report.amountEur)!==Number(item.reconstructed)).length;
   const attention = [
-    reviewCount>0&&{label:`${reviewCount} records to review`,view:'review'},
-    pendingCategories>0&&{label:`${pendingCategories} categories to confirm`,view:'review'},
-    data.transferReview.length>0&&{label:`${data.transferReview.length} transfers to complete`,view:'review'},
+    differences>0&&{label: differences+' account values differ from reconstructed holdings',view:'assets'},
+    stale>0&&{label: stale+' positions with stale prices',view:'assets'},
+    data.snapshotDifferences.length>0&&{label:data.snapshotDifferences.length+' holdings discrepancies',view:'assets'},
+    reviewCount>0&&{label:`${data.groups.length} tax groups · ${reviewCount} records`,view:'review'},
+    pendingCategories>0&&{label:`${pendingCategories} transactions to categorize across all years`,view:'review'},
+    data.transferReview.length>0&&{label:`${data.transferGroups.length} transfer groups in ${data.year} · ${data.transferReview.length} entries across all years`,view:'review'},
     waitingImports>0&&{label:`${waitingImports} imports awaiting confirmation`,view:'imports'},
     missingPrices>0&&{label:`${missingPrices} positions without a price`,view:'assets'},
   ].filter((item):item is {label:string;view:string}=>Boolean(item));
@@ -106,7 +112,7 @@ export function OverviewHome({data, today, navigate, addCash,inspect}:{inspect:(
     </div>
     <CashFlowChart data={data} today={today} inspect={inspect}/>
     <section className="panel attention-panel">
-      <h2>Needs attention</h2>
+      <h2>Financial data health</h2>
       {attention.length?<div className="attention-actions">
         {attention.map(item=><button key={item.label} onClick={()=>navigate(item.view)}>{item.label}</button>)}
       </div>:<p className="muted">Nothing needs attention right now.</p>}

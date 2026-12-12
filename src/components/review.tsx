@@ -22,6 +22,8 @@ type Props = {
 
 export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
   const {year,taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion}=data;
+  const [excluded,setExcluded]=useState<string[]>([]);
+  const selected=taxAiReviewed.filter(item=>!excluded.includes(item.id)).map(item=>item.id);
   const staged=new Set([...taxAiReviewed,...taxAiEvidence].map(item=>item.group.key));
   const groups=data.groups.filter(group=>!staged.has(group.key));
   const count = groups.reduce((sum,group)=>sum+group.items.length,0);
@@ -32,11 +34,14 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
   {!!staged.size&&<section className="panel" aria-labelledby="ai-tax-reviewed">
     <div className="panel-title"><div><h2 id="ai-tax-reviewed">AI-reviewed tax records</h2>
       <p>{stagedCount} {stagedCount===1?'record':'records'} awaiting approval · {taxAiEvidence.length} {taxAiEvidence.length===1?'group needs':'groups need'} evidence or a decision</p></div>
-      {!!stagedCount&&<button className="primary" type="button" disabled={busy} onClick={()=>void decision('review/ai-approve')}>Approve all tax decisions</button>}
+      {!!stagedCount&&<div className="toolbar">
+        <button disabled={busy} onClick={()=>setExcluded(selected.length===taxAiReviewed.length?taxAiReviewed.map(item=>item.id):[])}>{selected.length===taxAiReviewed.length?'Deselect all':'Select all'}</button>
+        <button className="primary" type="button" disabled={busy||!selected.length} onClick={()=>void save('review/ai-approve?year='+year,{version:taxAiVersion,ids:selected})}>Approve selected ({selected.length})</button>
+      </div>}
     </div>
     {taxAiReviewed.map(({group,id,note,treatment})=><ReviewGroup key={id} group={group} year={year} busy={busy} openEvent={openEvent} save={save}
       draftLabel={treatment==='income'?'Taxable income at receipt':'Purchase rebate'}
-      draft={<div><p>{note}</p>
+      draft={<div><label><input type="checkbox" checked={selected.includes(id)} disabled={busy} onChange={()=>setExcluded(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/> Include this group</label><p>{note}</p>
         <div className="toolbar">
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-approve',id)}>Approve group</button>
           <button type="button" disabled={busy} onClick={()=>void decision('review/ai-dismiss',id)}>Review manually</button>
@@ -67,10 +72,11 @@ export function ReviewQueue({data,busy,openEvent,save,start,progress}: Props) {
   </section>}
   <section className="panel" aria-labelledby="tax-review-queue">
     <div className="panel-title"><div><h2 id="tax-review-queue">Review for {year}</h2><span>{groups.length} groups · {count} records</span></div>
-      {!!taxAiPending.length&&<button type="button" disabled={busy} onClick={start}>Analyze tax reviews with AI</button>}
+      {data.categoryAiEnabled&&!!taxAiPending.length&&<button type="button" disabled={busy} onClick={start}>Analyze tax reviews with AI</button>}
     </div>
     {progress&&<p role="status">Analyzing tax review groups · {progress.done} of {progress.total}</p>}
-    {!!taxAiPending.length&&<p>AI receives evidence types from provider records. It suggests tax decisions where the records support them and identifies what to verify in the other groups.</p>}
+    {!data.categoryAiEnabled&&!!taxAiPending.length&&<p>Enable cloud AI in Settings to analyze eligible groups.</p>}
+    {data.categoryAiEnabled&&!!taxAiPending.length&&<p>AI receives evidence types from provider records. It suggests tax decisions where the records support them and identifies what to verify in the other groups.</p>}
     {!!count&&!taxAiPending.length&&<p>Records requiring evidence or a manual tax decision remain here.</p>}
     {!count && <p>{staged.size?'All remaining reviews for this year are in AI-reviewed tax records.':'No transaction reviews for this year.'}</p>}
     {!!count && <p>Apply a shared tax decision to matching records when the same evidence covers all of them. Other records can be opened individually.</p>}
