@@ -100,10 +100,12 @@ async function bridge(req:NextRequest){
  }
  if(p.action!=='poll')return invalid();
  const job=await db.mcpJob.findFirst({where:{linkId:id,claimed:false,expires:{gt:new Date()}},orderBy:{expires:'asc'}});
- const authorized=!!await db.mcpGrant.findFirst({where:{linkId:id,tokenHash:{not:null},expires:{gt:new Date()}},select:{id:true}});
- if(!job)return json({authorized,job:null});
+ const grants=await db.mcpGrant.findMany({where:{linkId:id,tokenHash:{not:null},expires:{gt:new Date()}},select:{scopes:true}});
+ const authorized=grants.length>0;
+ const authorizedCount=new Set(grants.flatMap(g=>g.scopes)).size;
+ if(!job)return json({authorized,authorizedCount,job:null});
  const claimed=await db.mcpJob.updateMany({where:{id:job.id,claimed:false},data:{claimed:true}});
- return json({authorized,job:claimed.count?{id:job.id,envelope:JSON.parse(job.envelope)}:null});
+ return json({authorized,authorizedCount,job:claimed.count?{id:job.id,envelope:JSON.parse(job.envelope)}:null});
 }
 export async function remote(req:NextRequest,op:string){
  try{
@@ -134,8 +136,10 @@ export async function remote(req:NextRequest,op:string){
  const name=m.params?.name;
  if(!permitted.includes(name))return json({error:'insufficient_scope'},403,{'WWW-Authenticate':'Bearer error="insufficient_scope", resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'+(names.includes(name)?', scope="'+name+'"':'')});
  const tool=definitions.find(d=>d.name===name)!;
- const args=tool.schema.parse(m.params?.arguments??{});
  const fail=(text:string)=>reply({isError:true,content:[{type:'text',text}]});
+ const parsed=tool.schema.safeParse(m.params?.arguments??{});
+ if(!parsed.success)return fail('Invalid tool arguments. Check the current input schema.');
+ const args=parsed.data;
  if(!active(grant.link))return fail('Open Ledger Settings and reconnect ChatGPT.');
  const id=crypto.randomUUID(),raw=randomBytes(32),key=await channelKey(raw.toString('hex'));
  const pub=await crypto.subtle.importKey('spki',Buffer.from(grant.link.encryptionKey,'base64'),{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);

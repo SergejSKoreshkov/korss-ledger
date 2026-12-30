@@ -23,6 +23,7 @@ export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress
    const matches=new Map(result.map(item=>[item.id,item]));
    for(const [index,candidate] of batch.entries()){
     const decision=matches.get(index);
+    if(!decision)continue;
     const focus=decision?.focus;
     staged.set(candidate.id,candidate.treatment&&decision?.treatment===candidate.treatment?candidate.treatment:
       focus&&candidate.steps.includes(focus)?{focus}:null);
@@ -30,5 +31,5 @@ export async function analyzeTaxReviews(vault:ClientVault,year:number,onProgress
    await checkpoint();
    onProgress(staged.size,pending.length);
   }
-
+ if(staged.size<pending.length)throw Error('Some tax groups were omitted. Saved the returned results. Run analysis again to retry missing groups.');
 }

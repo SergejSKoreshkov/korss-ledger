@@ -212,14 +212,21 @@ export function normalize(rows: SourceRow[], reviews: Record<string,ReviewValue>
    group.slice(1).forEach(e=>removed.add(e.id));
   }else group.forEach(e=>e.warnings.push('Conversion counterpart missing. Historic cost cannot yet be transferred.'));
  }
- return events.filter(e=>!removed.has(e.id)).map(e=>{
-  e.sourceKind=e.kind;
-  const review=reviews[e.id];if(!review)return e;
-  if(review.kind)e.kind=review.kind as Kind;
-  if(review.receivedAt){e.receiptDay=review.receivedAt;e.warnings=e.warnings.filter(w=>!w.startsWith('Verify the date'));}
-  if(review.basisEur!=null)e.basisEur=review.basisEur;
-  if(review.treatment)e.treatment=review.treatment;
-  if(review.treatment && review.treatment!=='unresolved')e.warnings=e.warnings.filter(w=>w.startsWith('Verify the date')&&!review.receivedAt);
-  return e;
- }).sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
+ return events.filter(e=>!removed.has(e.id)).map(e=>applyEventReview(e,reviews[e.id]))
+  .sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
+}
+
+// Always review a fresh event so recalculating a draft never edits the stored source.
+export function applyEventReview(e:Event,review?:ReviewValue):Event{
+ e.sourceKind=e.kind;
+ if(!review)return e;
+ if(review.kind)e.kind=review.kind as Kind;
+ if(review.receivedAt){e.receiptDay=review.receivedAt;e.warnings=e.warnings.filter(w=>!w.startsWith('Verify the date'));}
+ if(review.basisEur!=null){
+  e.basisEur=review.basisEur;
+  if(e.kind==='TRANSFER_IN')e.warnings=e.warnings.filter(w=>!w.startsWith('Manual holding needs documented')&&!w.startsWith('External crypto receipt'));
+ }
+ if(review.treatment)e.treatment=review.treatment;
+ if(review.treatment&&review.treatment!=='unresolved')e.warnings=e.warnings.filter(w=>w.startsWith('Verify the date')&&!review.receivedAt);
+ return e;
 }

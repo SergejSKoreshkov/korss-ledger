@@ -19,9 +19,9 @@ export async function analyzeTransferGroups(vault:ClientVault,year:number,onProg
    const entries=batch.map((group,id)=>({id,evidence:group.evidence,count:group.items.length}));
    const output=transferAiOutput.parse(await requestLedgerAi(vault,'transfers/ai',{entries},key));
    const matched=new Map(output.map(item=>[item.id,item.suggest]));
-   batch.forEach((group,index)=>staged.set(group.id,matched.get(index)===true));
+   batch.forEach((group,index)=>{if(matched.has(index))staged.set(group.id,matched.get(index)!);});
    await checkpoint();
    onProgress(staged.size,groups.length);
   }
-
+ if(staged.size<groups.length)throw Error('Some transfer groups were omitted. Saved the returned results. Run analysis again to retry missing groups.');
 }

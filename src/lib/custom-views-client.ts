@@ -1,6 +1,6 @@
 import {requestLedgerAi} from './category-ai-client';
 import {customViewAiDraft,customViewAiInput,customViewAiMatches} from './custom-views-ai';
-import {getCustomView,unassignedViewRows,viewTransactions} from './custom-views';
+import {currentSuggestion,getCustomView,unassignedViewRows,viewTransactions} from './custom-views';
 import {state} from './vault-workspace';
 import type {ClientVault} from './vault-client';
 
@@ -17,11 +17,12 @@ async function analyzeBatch(vault:ClientVault,id:string,year:number,importIds?:s
   const view=getCustomView(workspace,id);
   if(importIds&&!view.autoAi)return;
   const data=state(workspace,year);
-  const reviewIds=new Set([...view.suggestions.map(item=>item.eventId),...view.reviewed]);
+  const reviewIds=new Set(view.reviewed);
+  const pending=new Map(view.suggestions.map(item=>[item.eventId,item]));
   const imported=importIds?new Set(workspace.rows.filter(item=>importIds.includes(item.batchId)).map(item=>item.fingerprint)):undefined;
   const seen=new Map<string,{merchant:string;category:string;direction:'spending'|'income';ids:string[]}>();
   for(const row of unassignedViewRows(view,viewTransactions(workspace,data,true))){
-   if(reviewIds.has(row.event.id)||(!imported&&!row.day.startsWith(String(year)))||
+   if(reviewIds.has(row.event.id)||currentSuggestion(pending.get(row.event.id),row)||(!imported&&!row.day.startsWith(String(year)))||
     (imported&&!row.event.sourceIds.some(source=>imported.has(source))))continue;
    const merchant=data.categoryHints[row.event.id];
    if(!merchant||merchant.length>80||row.category.length>80)continue;
@@ -40,9 +41,14 @@ async function analyzeBatch(vault:ClientVault,id:string,year:number,importIds?:s
  return vault.update(workspace=>{
   const current=getCustomView(workspace,id);
   if(!workspace.categoryAiEnabled||workspace.categoryOpenAiKey!==key||current.name!==view.name||
-   JSON.stringify(current.groups)!==JSON.stringify(view.groups)||(importIds&&!current.autoAi))return null;
+   JSON.stringify([current.direction,current.categories,current.groups])!==JSON.stringify([view.direction,view.categories,view.groups])||(importIds&&!current.autoAi))return null;
   const data=state(workspace,year);
   const eligible=new Map(unassignedViewRows(current,viewTransactions(workspace,data,true)).map(row=>[row.event.id,row]));
+  const considered=new Set(entries.flatMap(entry=>entry.ids.filter(id=>{
+   const row=eligible.get(id);
+   return row&&row.category===entry.category&&row.direction===entry.direction&&data.categoryHints[id]===entry.merchant;
+  })));
+  current.suggestions=current.suggestions.filter(item=>!considered.has(item.eventId)||currentSuggestion(item,eligible.get(item.eventId)!));
   const reviewed=new Set([...current.reviewed,...current.suggestions.map(item=>item.eventId)]);
   let count=0;
   for(const match of matches){
@@ -52,12 +58,12 @@ async function analyzeBatch(vault:ClientVault,id:string,year:number,importIds?:s
     const row=eligible.get(eventId);
     if(!row||reviewed.has(eventId)||row.direction!==entry.direction||row.category!==entry.category||data.categoryHints[eventId]!==entry.merchant)continue;
     reviewed.add(eventId);
-    current.suggestions.push({eventId,groupId:group.id,merchant:entry.merchant,reason:match.reason});
+    current.suggestions.push({eventId,groupId:group.id,merchant:entry.merchant,category:entry.category,direction:entry.direction,reason:match.reason});
     count++;
    }
   }
   // An abstention is final for this configuration, so the next run can reach a fresh batch.
-  const abstained=entries.flatMap(entry=>entry.ids.filter(id=>eligible.has(id)&&!reviewed.has(id)));
+  const abstained=[...considered].filter(id=>!reviewed.has(id));
   current.reviewed=[...new Set([...current.reviewed,...abstained])];
   return {suggested:count,reviewed:count+abstained.length};
  });

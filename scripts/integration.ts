@@ -170,6 +170,12 @@ async function main() {
     }),'rpc');
     const catalog = await (await rpc('tools/list')).json();
     assert.ok(catalog.result.tools.some((tool:{name:string})=>tool.name==='list_accounts'));
+    for(const name of ['suggest_categories','link_transfer','review_tax_suggestions','save_statement_profile','create_custom_view','set_asset_price']){
+      const schema=catalog.result.tools.find((tool:{name:string})=>tool.name===name);
+      assert.deepEqual(schema.securitySchemes,[{type:'oauth2',scopes:[name]}]);
+      assert.equal(schema.annotations.readOnlyHint,false);
+      assert.equal((await rpc('tools/call',{name})).status,403);
+    }
     const denied = await rpc('tools/call',{name:'list_accounts'});
     assert.equal(denied.status,403);
     assert.match(denied.headers.get('WWW-Authenticate')??'',/insufficient_scope/);

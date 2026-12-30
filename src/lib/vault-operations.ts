@@ -45,7 +45,7 @@ function learnCategoryRule(workspace:VaultWorkspace,direction:CategoryDirection,
   else if(prior.matchMode==='identity')prior.category=category;
 }
 
-function rejectSuggestions(workspace:VaultWorkspace,keys:string[]){
+export function rejectSuggestions(workspace:VaultWorkspace,keys:string[]){
   for(const key of keys){
     const suggestion=workspace.categorySuggestions?.[key];
     if(suggestion)workspace.categorySuggestions![key]={...suggestion,rejected:true};
@@ -136,7 +136,7 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         }
         record(workspace, 'daily.create', {group, kind: data.kind});
       } else if (path === 'manual') {
-        const data = z.object({date: z.iso.date(), description: z.string().min(1).max(200), kind: z.enum(['EXPENSE','REFUND','TRANSFER_IN']), account: accountName, symbol: z.string().regex(/^[A-Z0-9._-]{1,30}$/), assetClass: z.enum(['stock','bond','metal','crypto','cash']), quantity: decimal, gross: decimal, basisEur: decimal.optional()}).parse(input);
+        const data = z.object({date: z.iso.date(), description: z.string().min(1).max(200), kind: z.enum(['EXPENSE','REFUND','TRANSFER_IN']), account: accountName, symbol: z.string().regex(/^[A-Z0-9._-]{1,30}$/), assetClass: z.enum(['stock','fund','bond','metal','crypto','cash']), quantity: decimal, gross: decimal, basisEur: decimal.optional()}).parse(input);
         const expense = data.kind !== 'TRANSFER_IN';
         const asset = expense ? 'cash:EUR' : data.assetClass + ':' + data.symbol;
         const quantity = expense ? data.gross : data.quantity;
@@ -154,6 +154,15 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const removed = new Set(workspace.manual.filter(item => item.id === id || entry.group && item.group === entry.group).map(item => item.id));
         workspace.manual = workspace.manual.filter(item => !removed.has(item.id));
         workspace.categories = workspace.categories.filter(item => !removed.has(item.eventId));
+        workspace.reviews=workspace.reviews.filter(item=>!removed.has(item.eventId));
+        for(const eventId of removed)clearTransferDecision(workspace,eventId);
+        for(const view of workspace.customViews??[]){
+          view.assignments=view.assignments.filter(item=>!removed.has(item.eventId));
+          view.suggestions=view.suggestions.filter(item=>!removed.has(item.eventId));
+          view.refunds=view.refunds.filter(item=>!removed.has(item.purchaseId)&&!removed.has(item.refundId));
+          view.reviewed=view.reviewed.filter(id=>!removed.has(id));
+          if(view.undo?.kind==='assign'&&view.undo.ids.some(id=>removed.has(id)))delete view.undo;
+        }
         record(workspace, 'daily.delete', {id, group: entry.group ?? null});
       } else if (path === 'account/vid') {
         const {id, account} = z.object({id: z.string().regex(/^[a-f0-9]{64}$/), account: accountName}).parse(input);
@@ -310,16 +319,20 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         clearTransferDecision(workspace,eventId);
         record(workspace,'transfer.clear',{eventId});
       } else if (path==='category/apply-ai') {
-        const {version,exclude}=z.strictObject({version:z.string().regex(/^[a-f0-9]{64}$/),exclude:z.array(z.string()).max(5000).default([])}).parse(input);
+        const {version,exclude,include}=z.strictObject({version:reviewDigest,exclude:z.array(z.string()).max(5000).default([]),
+          include:z.array(z.string()).min(1).max(5000).optional()}).parse(input);
         const data=state(workspace,year);
         if(version!==data.aiReviewVersion)throw Error('AI-reviewed categories changed. Check the refreshed list and try again.');
+        const wanted=include&&new Set(include);
         const skipped=new Set(exclude);
+        if(wanted)for(const row of data.aiReviewedCategories)if(!wanted.has(row.eventIds[0]))skipped.add(row.eventIds[0]);
         const rows=data.aiReviewedCategories.filter(row=>!row.eventIds.some(id=>skipped.has(id))).map(row=>{
           const field=row.direction==='income'?'incomeCategories':'spendingCategories';
           const category=[...data[field],...workspace[field]??[]].find(name=>name.toLowerCase()===row.category.toLowerCase())??row.category;
           if(![...data[field],...workspace[field]??[]].includes(category))workspace[field]=[...(workspace[field]??[]),category];
           return {...row,category};
         });
+        if(wanted&&rows.length!==wanted.size)throw Error('Choose current AI-reviewed categories.');
         const identities=new Map<string,string|null>();
         for(const row of rows){
           const identity=reusableMerchant(row.description);
@@ -327,7 +340,19 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
           const key=row.direction+'|'+identity;
           identities.set(key,identities.has(key)?null:row.category);
         }
-        // Only confident answers become reusable rules; low-confidence ones apply to these entries alone.
+        // A provider can put the same payment processor in Description for many merchants.
+        // Never learn a rule that would also classify an unselected or unresolved entry.
+        const chosen=new Set(rows.flatMap(row=>row.eventIds));
+        const overrides=Object.fromEntries(workspace.categories.map(item=>[item.eventId,item.category]));
+        for(const event of data.events){
+          const direction=budgetDirection(event);
+          if(!direction||chosen.has(event.id)||overrides[event.id])continue;
+          for(const name of [reusableMerchant(event.description),merchantIdentity(event.description)]){
+            const key=direction+'|'+name;
+            if(identities.has(key))identities.set(key,null);
+          }
+        }
+        // Only confident answers become reusable rules. Low confidence applies to these entries alone.
         for(const row of rows){
           const identity=reusableMerchant(row.description);
           if(row.confidence==='high'&&identity&&identities.get(row.direction+'|'+identity)===row.category){
@@ -418,6 +443,9 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const event = state(workspace,year).events.find(item=>item.id===eventId&&item.rawKind.startsWith('bank-'));
         const signed = event?.legs[0]?.quantity;
         if (!signed || kind==='EXPENSE' && !signed.startsWith('-') || ['INCOME','REFUND'].includes(kind) && signed.startsWith('-')) throw Error('Choose a transaction type that matches the amount sign.');
+        if(kind!=='INTERNAL'&&budgetDirection(event)!==budgetDirection({...event,kind})){
+          workspace.categories=workspace.categories.filter(item=>item.eventId!==eventId);
+        }
         if(kind!=='INTERNAL')clearTransferDecision(workspace,eventId);
         else if(workspace.transferDecisions?.dismissed)workspace.transferDecisions.dismissed=workspace.transferDecisions.dismissed.filter(id=>id!==eventId);
         const old = workspace.reviews.find(item=>item.eventId===eventId);

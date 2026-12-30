@@ -58,7 +58,7 @@ function ruleAssignments(workspace:VaultWorkspace,data:Data){
  }));
 }
 
-async function simulateRule(workspace:VaultWorkspace,route:string,input:unknown,year:number){
+export async function simulateRule(workspace:VaultWorkspace,route:string,input:unknown,year:number){
  if(!rulePreviewPaths.has(route.split('?')[0]))throw Error('This change does not support a rule preview.');
  const next=structuredClone(workspace);
  const api=workspaceActions({read:async operation=>operation(next),update:async operation=>operation(next)});

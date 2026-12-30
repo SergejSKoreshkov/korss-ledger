@@ -34,6 +34,11 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
   income:data.incomeCategories.filter(name=>aiCategoryLabel.test(name)&&name!=='Other').slice(0,40)
  };
  const listed={spending:data.spendingCategories,income:data.incomeCategories};
+ // Model proposals can be offered as context, but they are not saved categories yet.
+ for(const row of data.aiReviewedCategories){
+  const names=categories[row.direction];
+  if(row.proposed&&names.length<40&&aiCategoryLabel.test(row.category)&&!names.includes(row.category))names.push(row.category);
+ }
  const pending=retry?data.categoryRetryCandidates:data.categoryCandidates;
  const entries=pending.filter(entry=>!entry.localCategory);
  const staged=new Map<string,CategorySuggestion>();
@@ -65,9 +70,10 @@ export async function analyzeCategories(vault:ClientVault,year:number,onProgress
    for(const entry of batch){
     const id=categorySuggestionKey(entry.direction,entry.merchant);
     const match=matches.get(id);
-    if(match?.proposed&&match.category){
+    if(match?.category&&!listed[entry.direction].includes(match.category)){
+     match.proposed=true;
      // Reuse one spelling for near-identical proposals and offer it to the following batches.
-     const known=categories[entry.direction].find(name=>categoryNameKey(name)===categoryNameKey(match.category!));
+     const known=[...listed[entry.direction],...categories[entry.direction]].find(name=>categoryNameKey(name)===categoryNameKey(match.category!));
      if(known)match.category=known;
      else if(categories[entry.direction].length<40)categories[entry.direction]=[...categories[entry.direction],match.category];
     }
@@ -88,7 +94,7 @@ export async function generateCategoryAlias(vault:ClientVault,data:ReturnType<ty
  const {allowed,key,suggestion}=await vault.read(workspace=>({allowed:workspace.categoryAiEnabled===true,
   key:workspace.categoryOpenAiKey,suggestion:workspace.categorySuggestions?.[categorySuggestionKey(direction,merchant)]}));
  if(!allowed)return null;
- if(suggestion)return suggestion.alias;
+ if(suggestion&&!suggestion.rejected&&suggestion.category===name&&suggestion.alias)return suggestion.alias;
  const results=await ask(vault,{purpose:'learn',entries:[{direction,merchant}],
   categories:{spending:direction==='spending'?[name]:[],income:direction==='income'?[name]:[]}},key);
  return results.find(item=>item.direction===direction&&item.merchant===merchant)?.alias??null;
