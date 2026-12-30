@@ -28,7 +28,7 @@ function bankDate(value: string) {
   return day;
 }
 
-export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount'&&name!=='CategoryMerchant'&&name!=='EffectiveBooking');
+export const bankIdentityFields=(row:Row)=>Object.entries(row).filter(([name])=>name!=='CounterpartyAccount'&&name!=='CategoryMerchant'&&name!=='EffectiveBooking'&&name!=='EndToEndId'&&name!=='ConflictingEvidence');
 const bankAccountNumber=(value:string)=>value.replace(/\s/g,'').toUpperCase();
 
 function bankRow(date: string, amount: string, currency: string, description: string, account: string, reference: string, kind = '', counterparty = '', merchant = ''): Row {
@@ -201,17 +201,19 @@ export function bankXml(document: Record<string, unknown>): Row[] | null {
         const refs=xmlObject(detail.Refs);
         return xmlText(refs.AcctSvcrRef)||xmlText(refs.EndToEndId)||xmlText(refs.TxId);
       };
+      // Keep local statement IDs for de-duplication, and the shared payment ID for reconciliation.
+      const endToEnd=(detail:Record<string,unknown>)=>xmlText(xmlObject(detail.Refs).EndToEndId);
       const reference = xmlText(row.AcctSvcrRef) || xmlText(row.NtryRef) || (details.length===1?detailReference(details[0]):'');
       const values = details.map(magnitude);
       if (details.length>1 && values.every(Boolean) && values.reduce((sum,value)=>sum.plus(value),D(0)).equals(amount)) {
         return details.map((detail,index)=>{
           const ref = detailReference(detail) || (reference?reference+'#'+(index+1):'');
-          return bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail),partyName(detail));
+          return {...bankRow(date,direction==='DBIT'?'-'+values[index]:values[index],currency,describe(detail),number,ref,'',counterparty(detail),partyName(detail)),EndToEndId:endToEnd(detail)};
         });
       }
       const description = details.length>1 ? 'Combined bank entry' : describe(details[0]??{}) || xmlText(row.AddtlNtryInf);
-      return [bankRow(date, direction === 'DBIT' ? '-' + amount : amount, currency, description, number, reference,'',
-        details.length===1?counterparty(details[0]):'',details.length===1?partyName(details[0]):'')];
+      return [{...bankRow(date, direction === 'DBIT' ? '-' + amount : amount, currency, description, number, reference,'',
+        details.length===1?counterparty(details[0]):'',details.length===1?partyName(details[0]):''),EndToEndId:details.length===1?endToEnd(details[0]):''}];
     });
   });
 }

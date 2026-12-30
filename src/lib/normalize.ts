@@ -1,3 +1,4 @@
+import {savingsPurpose} from './transfer-evidence';
 import { D, numberText as num, dateText, assetKey, isFiat } from './money';
 import { hash } from './parser';
 import {ledgerWalletEvent} from './ledger-wallet';
@@ -18,7 +19,8 @@ function bankEvent(row: SourceRow): Event {
  const account=bankAccountKey(row.scope,item.Account);
  const memo=item.Description.normalize('NFC').trim().split(/\s*·\s*/u).at(-1)?.toLocaleLowerCase('lv');
  const savingsWithdrawal=amount.gt(0)&&memo==='izmaksa no krājrīka'&&item.Kind!=='refund';
- const kind = item.Kind==='transfer'||savingsWithdrawal ? 'INTERNAL' : item.Kind==='refund' ? 'REFUND' : amount.lt(0) ? 'EXPENSE' : 'INCOME';
+ const savingsMovement=row.format==='bank-swedbank'&&!item.Kind&&savingsPurpose(item.Description);
+ const kind = item.Kind==='transfer'||savingsWithdrawal||savingsMovement ? 'INTERNAL' : item.Kind==='refund' ? 'REFUND' : amount.lt(0) ? 'EXPENSE' : 'INCOME';
  return {id:row.fingerprint,account,date:item.EffectiveBooking||item.BookedAt||dateText(item.Date),kind,description:item.Description,symbol:item.Currency,
   assetClass:'cash',currency:item.Currency,gross:amount.abs().toFixed(),quantity:amount.abs().toFixed(),fee:'0',
   valueEur:item.Currency==='EUR'?amount.abs().toFixed():null,legs:[{asset:'cash:'+item.Currency,quantity:amount.toFixed()}],

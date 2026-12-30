@@ -1,4 +1,5 @@
 'use client';
+import {matchReasons} from '@/lib/transfer-evidence';
 import {GhostfolioComparison} from './ghostfolio';
 import {useEffect,useState,useMemo,useRef, type MouseEvent, type ReactNode} from 'react';
 import {LayoutDashboard,Wallet,ArrowLeftRight,ReceiptText,Landmark,Upload,Settings,Search,Plus,Download,RefreshCw,Check,AlertCircle,X,ChevronRight,LogOut,FileText,Coins,MoreHorizontal,ChartNoAxesCombined} from 'lucide-react';
@@ -240,7 +241,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  const categories=useMemo(()=>new Map([...data?.expenses.rows??[],...data?.income.rows??[]].map(row=>[row.eventId,row.category])),[data]);
  const events=useMemo(()=>data?.events.filter(event=>{
   const route=data.transfers[event.id];
-  if(!event.date.startsWith(String(year))||transactionAccount&&event.account!==transactionAccount&&route?.from!==transactionAccount&&route?.to!==transactionAccount)return false;
+  if(!taxDate(event.date).startsWith(String(year))||transactionAccount&&event.account!==transactionAccount&&route?.from!==transactionAccount&&route?.to!==transactionAccount)return false;
   const accounts=[event.account,route?.from,route?.to].filter((id):id is string=>!!id).flatMap(id=>[id,accountLabels.get(id)??accountName(id)]);
   const category=route?'Transfer':categories.get(event.id)??nice(event.kind);
   return [event.description,event.symbol,event.kind,category,...accounts].join(' ').toLowerCase().includes(search.trim().toLowerCase());
@@ -541,6 +542,7 @@ export default function Workspace({vault}:{vault:ClientVault}){
  {modal.type==='event'&&modalEvent&&<><span className="eyebrow">TRANSACTION REVIEW</span><h2>{modalEvent.description}</h2>
  {modalEvent.symbol&&<AssetLabel assetKey={modalEvent.assetClass+':'+modalEvent.symbol} lookup={lookup}/>}
  <p>{taxDate(modalEvent.date)} · <TransactionAccount account={modalEvent.account} route={data.transfers[modalEvent.id]} label={labelAccount}/></p>
+ {transferPeer?.reason&&<p className="notice">{matchReasons[transferPeer.reason]}{!transferPeer.peerId&&' The matching transaction has not been linked.'}</p>}
  {transferPeer?.peerId&&<button className="text-button" onClick={()=>openEvent(transferPeer.peerId)}>Open matching transaction</button>}
  {eventEvidence?.id===modalEvent.id&&eventEvidence.value&&(modalEvent.warnings.length>0||tab==='taxes'||eventEvidence.value.needed.length>0)&&
   <TaxEvidencePanel evidence={eventEvidence.value}/>}

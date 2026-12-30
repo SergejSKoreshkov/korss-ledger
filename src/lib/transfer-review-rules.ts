@@ -1,3 +1,4 @@
+import {savingsPurpose,type Counterparties} from './transfer-evidence';
 import {categoryMatchText,maskedRevolutTopUp} from './category-matching';
 import {D} from './money';
 import {hash} from './parser';
@@ -5,9 +6,6 @@ import type {TransferIssue} from './transfers';
 import type {Event,ReviewValue} from './types';
 
 export type TransferRule={account:string;target:string;label:string};
-const savingsWithdrawal=/^izmaksa no krajrika$/u;
-const savingsContribution=/^(?:iemaksa krajrika|parskaitijums uz krajriku)$/u;
-
 export function transferPattern(event:Event){
  const leg=event.legs.length===1?event.legs[0]:undefined;
  if(!leg?.asset.startsWith('cash:')||!event.sourceIds.length||!['INTERNAL','EXPENSE','INCOME','DEPOSIT','WITHDRAWAL'].includes(event.kind))return null;
@@ -20,7 +18,7 @@ export function transferPattern(event:Event){
  if(event.rawKind==='bank-swedbank'){
   const card=party.match(maskedRevolutTopUp);
   if(direction<0&&card){label='revolut:'+card[1];hint='topup';}
-  if(direction>0&&savingsWithdrawal.test(purpose)||direction<0&&savingsContribution.test(purpose)){
+  if(savingsPurpose(event.description)===(direction>0?'withdrawal':'contribution')){
    label=purpose;hint='savings';
   }
  }
@@ -33,11 +31,13 @@ export function groupTransferIssues(events:Event[],issues:TransferIssue[],year:n
  const grouped=new Map<string,{key:string;items:TransferIssue[];hint:'savings'|'topup'|null}>();
  for(const issue of issues){
   if(!issue.date.startsWith(String(year)))continue;
-  const pattern=transferPattern(byId.get(issue.eventId)!);
+  const event=byId.get(issue.eventId)!;
+  const pattern=transferPattern(event);
   const key=pattern?.key??issue.eventId;
-  const prior=grouped.get(key);
+  const route=JSON.stringify([key,issue.expectedAccount,issue.blockedRule]);
+  const prior=grouped.get(route);
   if(prior)prior.items.push(issue);
-  else grouped.set(key,{key,items:[issue],hint:pattern?.hint??null});
+  else grouped.set(route,{key,items:[issue],hint:pattern?.hint??null});
  }
  return [...grouped.values()].map(group=>{
   const [first]=group.items;
@@ -45,9 +45,10 @@ export function groupTransferIssues(events:Event[],issues:TransferIssue[],year:n
     candidate.score>=6&&D(candidate.amount).plus(item.amount).isZero()));
   const unique=peers.every(list=>list.length===1)&&(group.items.length>1||peers[0][0].score>=8)&&new Set(peers.map(([item])=>item.eventId)).size===peers.length&&
     new Set(peers.map(([item])=>item.account)).size===1;
-  let target=unique?peers[0][0].account:null;
-  let evidence: 'matching_entries'|'savings_label'|'top_up_label'|null=unique?'matching_entries':null;
-  if(group.hint&&!target&&!group.items.some(item=>item.candidates.length)){
+  const canRemember=!first.blockedRule&&!first.expectedAccount&&!!transferPattern(byId.get(first.eventId)!);
+  let target=canRemember&&unique?peers[0][0].account:null;
+  let evidence: 'matching_entries'|'savings_label'|'top_up_label'|null=target?'matching_entries':null;
+  if(canRemember&&group.hint&&!target&&!group.items.some(item=>item.candidates.length)){
    const named=accounts.filter(({account,displayName})=>{
     if(account===first.account)return false;
     const label=categoryMatchText(displayName??account);
@@ -59,19 +60,19 @@ export function groupTransferIssues(events:Event[],issues:TransferIssue[],year:n
     evidence=group.hint==='savings'?'savings_label':'top_up_label';
    }
   }
-  return {...group,id:hash(JSON.stringify([group.key,target,group.items.map(item=>[item.eventId,item.candidates])])),
-    target,evidence,canRemember:!!transferPattern(byId.get(first.eventId)!),
+  return {...group,id:hash(JSON.stringify([group.key,target,first.expectedAccount,group.items.map(item=>[item.eventId,item.candidates])])),
+    target,evidence,canRemember,
     label:group.hint==='savings'?'Krājrīks transfers':group.hint==='topup'?'Revolut card top-ups':first.description};
  });
 }
 
-export function applyTransferRules(events:Event[],rules:Record<string,TransferRule>,reviews:Record<string,ReviewValue>,exempt:Set<string>){
+export function applyTransferRules(events:Event[],rules:Record<string,TransferRule>,reviews:Record<string,ReviewValue>,exempt:Set<string>,peers:Counterparties){
  for(const event of events){
-  if(event.transfer||exempt.has(event.id)||reviews[event.id]?.kind&&reviews[event.id]?.kind!=='INTERNAL')continue;
+  if(event.transfer||peers.accounts.has(event.id)||exempt.has(event.id)||reviews[event.id]?.kind&&reviews[event.id]?.kind!=='INTERNAL')continue;
   const pattern=transferPattern(event);
   const rule=pattern&&rules[pattern.key];
   if(!rule||rule.account!==event.account||rule.target===event.account)continue;
-  event.transfer={account:rule.target,peerId:''};
+  event.transfer={account:rule.target,peerId:'',reason:'rule'};
   if(!['DEPOSIT','WITHDRAWAL'].includes(event.kind))event.kind='INTERNAL';
  }
 }

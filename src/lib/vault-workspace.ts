@@ -10,6 +10,7 @@ import {D, taxDate} from './money';
 import {monthlySpending} from './health';
 import {cashPrices, importedPrices} from './market-import';
 import {holdingsAccount} from './holdings-import';
+import {bankCounterparties,acceptsPeer,type Counterparties,type BankDirectory} from './transfer-evidence';
 import {applyTransferDecisions,linkTransfer,reconcileTransfers,reconcileTargetedTransfers,reconcileManualTransfers,transferIssues,type TransferDecisions} from './transfers';
 import {reviewGroups} from './review-groups';
 import {taxAiCase,type TaxAiSuggestion} from './tax-review-ai';
@@ -146,11 +147,11 @@ function bankSnapshots(workspace:VaultWorkspace,daily=false,end="9999-12-31") {
   return [...snapshots.values()];
 }
 
-function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValue>) {
+function reconcileBrokerFunding(events:Event[], rows:Map<string,SourceRow>, peers:Counterparties, excluded:Set<string>, reviews:Record<string,ReviewValue>) {
   const funding=new Map<string,Event[]>();
   for(const event of events){
     const provider=event.account.endsWith(':revolut')?'revolut':event.account.endsWith(':cdc')?'cdc':null;
-    if(!provider||event.transfer||reviews[event.id]?.kind||!['DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
+    if(!provider||excluded.has(event.id)||event.transfer||reviews[event.id]?.kind||!['DEPOSIT','WITHDRAWAL'].includes(event.kind))continue;
     const leg=event.legs.find(item=>item.asset==='cash:'+event.currency);
     if(!leg)continue;
     const key=[provider,event.currency,D(leg.quantity).neg().toFixed()].join('|');
@@ -159,31 +160,44 @@ function reconcileBrokerFunding(events:Event[], reviews:Record<string,ReviewValu
     funding.set(key,group);
   }
   const matches=new Map<string,Event[]>();
+  const contested=new Set<string>();
   for(const event of events){
-    if(!event.rawKind.startsWith('bank-')||event.transfer||!['EXPENSE','INCOME','INTERNAL'].includes(event.kind)||reviews[event.id]?.kind)continue;
-    const provider=/\brevolut\b/i.test(event.description)?'revolut':/\bcrypto\.com\b/i.test(event.description)?'cdc':null;
+    if(!event.rawKind.startsWith('bank-')||excluded.has(event.id)||event.transfer||
+      !['EXPENSE','INCOME','INTERNAL'].includes(event.kind)||reviews[event.id]?.kind)continue;
+    const row=rows.get(event.id);
+    // Card funding credits the personal account. A separate investment movement funds the brokerage.
+    if(maskedRevolutTopUp.test(event.description))continue;
+    const personal=row?.format==='bank-revolut';
+    const investment=personal&&row.data.ProviderType==='transfer'&&
+      /^(?:to|from) (?:my )?(?:revolut )?(?:investments?|brokerage|trading|stocks?) (?:account|portfolio)\b/i.test(event.description);
+    const provider=personal?(investment?'revolut':null):
+      /^revolut(?:\s*·|$| (?:brokerage|investments?|trading|top[ -]?up)\b)/i.test(event.description)?'revolut':
+      /^crypto\.com(?:\s*·|$| (?:wallet|top[ -]?up)\b)/i.test(event.description)?'cdc':null;
     if(!provider)continue;
     const key=[provider,event.currency,event.legs[0]?.quantity].join('|');
     const day=Date.parse(taxDate(event.date));
-    const candidates=(funding.get(key)??[]).filter(item=>item.account!==event.account&&Math.abs(Date.parse(taxDate(item.date))-day)<=2*86_400_000);
-    if(candidates.length!==1)continue;
-    const linked=matches.get(candidates[0].id)??[];
-    linked.push(event);
-    matches.set(candidates[0].id,linked);
+    const candidates=(funding.get(key)??[]).filter(item=>acceptsPeer(event,item,peers)&&(!personal||rows.get(item.id)?.scope===row.scope)&&Math.abs(Date.parse(taxDate(item.date))-day)<=2*86_400_000);
+    for(const candidate of candidates){
+      const linked=matches.get(candidate.id)??[];
+      // Even an ambiguous debit competes with other claims on these deposits.
+      if(candidates.length!==1)contested.add(candidate.id);
+      linked.push(event);
+      matches.set(candidate.id,linked);
+    }
   }
   const byId=new Map(events.map(event=>[event.id,event]));
   for(const [brokerId,bankEvents] of matches){
-    if(bankEvents.length!==1)continue;
+    if(bankEvents.length!==1||contested.has(brokerId))continue;
     bankEvents[0].kind='INTERNAL';
-    linkTransfer(bankEvents[0],byId.get(brokerId)!);
+    linkTransfer(bankEvents[0],byId.get(brokerId)!,'funding');
   }
 }
 
-function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewValue>){
+function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewValue>,excluded:Set<string>,peers:Counterparties){
   const purchases:{event:Event;from:string;to:string}[]=[];
   const routing=new Map<string,{outgoing:Event[];incoming:Event[];purchases:Event[]}>();
   for(const event of events){
-    if(event.rawKind!=='bank-swedbank'||reviews[event.id]?.kind)continue;
+    if(event.rawKind!=='bank-swedbank'||excluded.has(event.id)||reviews[event.id]?.kind)continue;
     const leg=event.legs.length===1?event.legs[0]:undefined;
     if(!leg?.asset.startsWith('cash:')||D(leg.quantity).isZero())continue;
     const description=categoryMatchText(event.description);
@@ -203,9 +217,9 @@ function reconcileBankInvestments(events:Event[],reviews:Record<string,ReviewVal
   }
   for(const group of routing.values()){
     const [debit]=group.outgoing,[credit]=group.incoming,[order]=group.purchases;
-    const linked=group.outgoing.length===1&&group.incoming.length===1&&debit.account!==credit.account&&
-      (!debit.transfer||debit.transfer.peerId===credit.id)&&(!credit.transfer||credit.transfer.peerId===debit.id);
-    if(linked){debit.kind='INTERNAL';credit.kind='INTERNAL';linkTransfer(debit,credit);}
+    const linked=group.outgoing.length===1&&group.incoming.length===1&&acceptsPeer(debit,credit,peers)&&
+      (!debit.transfer?.peerId||debit.transfer.peerId===credit.id)&&(!credit.transfer?.peerId||credit.transfer.peerId===debit.id);
+    if(linked){debit.kind='INTERNAL';credit.kind='INTERNAL';linkTransfer(debit,credit,'micro');}
     for(const event of group.purchases){
       event.kind='INTERNAL';
       const from=linked&&group.purchases.length===1&&event===order&&credit.account===order.account?debit.account:event.account;
@@ -368,7 +382,7 @@ export function rebuildRows(workspace: VaultWorkspace) {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const identities = new Map(workspace.identities.map(row => [row.key, row.fingerprint]));
   const reserved = new Set(identities.values());
-  const unique = new Set<string>();
+  const unique = new Map<string,SourceRow>();
   const seenFiles=new Set<string>();
   workspace.rows = [];
   for (const batch of batches) {
@@ -383,8 +397,21 @@ export function rebuildRows(workspace: VaultWorkspace) {
       for(const number of numbers)if(number)known[hash(number)]??=bankAccountKey(batch.scope,number);
     }
     for (const {key, legacyKey, row} of identifyRows(parsed.rows)) {
-      if (unique.has(key)) continue;
-      unique.add(key);
+      const prior=unique.get(key);
+      if(prior){
+        // A more complete overlapping export can add evidence to the same event.
+        // Conflicting identifiers must not silently depend on the order of imports.
+        if(row.format.startsWith('bank-')){
+          for(const field of ['CounterpartyAccount','EndToEndId']){
+            const value=row.data[field];
+            if(!value)continue;
+            if(prior.data[field]&&prior.data[field]!==value)prior.data.ConflictingEvidence='yes';
+            else prior.data[field]=value;
+          }
+        }
+        continue;
+      }
+      unique.set(key,row);
       const fingerprint = identities.get(key) ?? identities.get(legacyKey) ??
         (reserved.has(row.fingerprint) ? hash('overlap|' + key) : row.fingerprint);
       if (!identities.has(key)) {
@@ -529,15 +556,20 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
   for(const event of events){const target=bankTargets.get(event.sourceIds[0]??event.id);if(target)event.account=target;}
-  const ownedAccounts=new Set([
-    ...rows.filter(row=>row.format.startsWith('bank-')).map(row=>row.data.Account),
-    ...workspace.imports.filter(batch=>batch.status==='committed').flatMap(batch=>[
-      ...balancesIn(batch.preview.bankBalances).map(balance=>balance.account),
-      ...(batch.format==='eds-accounts'&&Array.isArray(batch.preview.accounts)?
-        batch.preview.accounts.flatMap(record=>typeof record?.account==='string'?[record.account.replace(/\s/g,'').toUpperCase()]:[]):[])
-    ])
-  ].filter(Boolean));
   const sourceRows=transferSourceRows(workspace);
+  const directory:BankDirectory=new Map();
+  for(const row of rows)if(row.format.startsWith('bank-')&&row.data.Account)directory.set(row.data.Account,bankTargets.get(row.fingerprint)!);
+  for(const snapshot of bankSnapshots(workspace))directory.set(snapshot.account,snapshot.ledgerAccount);
+  const registered=registryAccounts(workspace,events);
+  const registeredById=new Map(registered.map(entry=>[entry.id,entry.account]));
+  for(const batch of workspace.imports){
+    if(batch.status!=='committed'||batch.format!=='eds-accounts'||!Array.isArray(batch.preview.accounts))continue;
+    for(const entry of batch.preview.accounts){
+      const number=typeof entry?.account==='string'?entry.account.replace(/\s/g,'').toUpperCase():'';
+      if(number&&!directory.has(number))directory.set(number,registeredById.get(hash(number))??null);
+    }
+  }
+  const peers=bankCounterparties(events,sourceRows,directory);
   const snapshotAccounts=workspace.accounts.filter(item=>item.account.includes(':holdings-')).map(item=>({
     account:item.account,name:item.displayName??item.account,target:workspace.holdingsLinks?.[item.account]??null
   }));
@@ -569,26 +601,36 @@ function calculateState(workspace: VaultWorkspace, year: number) {
       reviewMap[event.id]={eventId:event.id,kind:'EXPENSE',note:'Provider fee or loan payment label',updatedAt:event.date};
     }
   }
-  applyTransferDecisions(events,workspace.transferDecisions??{});
-  reconcileTransfers(events,sourceRows,ownedAccounts,reviewMap);
-  reconcileBrokerFunding(events,reviewMap);
-  const bankInvestments=reconcileBankInvestments(events,reviewMap);
-  const excludedTransfers=new Set([...bankInvestments.map(item=>item.event.id),
-    ...events.filter(event=>event.rawKind==='bank-swedbank'&&!!bankStatementCategory(event.description)||
-      event.rawKind==='bank-revolut'&&sourceRows.get(event.id)?.data.ProviderType==='exchange').map(event=>event.id)]);
+  const decisions=workspace.transferDecisions??{};
+  // Apply the same exclusions to automatic matching, remembered routes and review candidates.
+  const excludedTransfers=new Set([
+    ...decisions.dismissed??[],
+    ...workspace.categories.filter(item=>reviewMap[item.eventId]?.kind!=='INTERNAL').map(item=>item.eventId)
+  ]);
+  for(const event of events){
+    const kind=reviewMap[event.id]?.kind;
+    if(sourceRows.get(event.id)?.data.ConflictingEvidence){
+      event.warnings.push('Overlapping statements disagree on the transfer identifiers. Check the original entries.');
+      excludedTransfers.add(event.id);
+    }
+    if(kind&&!['INTERNAL','TRANSFER_IN','TRANSFER_OUT'].includes(kind)||
+      event.rawKind==='revolut-personal-fee'||sourceRows.get(event.id)?.data.ProviderType==='exchange')
+      excludedTransfers.add(event.id);
+  }
+  applyTransferDecisions(events,decisions,sourceRows);
+  const bankInvestments=reconcileBankInvestments(events,reviewMap,excludedTransfers,peers);
+  for(const item of bankInvestments)excludedTransfers.add(item.event.id);
   if(workspace.transferRules){
     const tracked=new Set([...workspace.accounts.map(item=>item.account),...events.map(event=>event.account)]);
     const availableRules=Object.fromEntries(Object.entries(workspace.transferRules).filter(([,rule])=>tracked.has(rule.target)));
-    applyTransferRules(events,availableRules,reviewMap,new Set([
-      ...excludedTransfers,...workspace.categories.map(item=>item.eventId),...workspace.transferDecisions?.dismissed??[]
-    ]));
+    applyTransferRules(events,availableRules,reviewMap,excludedTransfers,peers);
   }
-  reconcileTargetedTransfers(events,sourceRows,reviewMap,new Set([
-    ...excludedTransfers,...workspace.categories.map(item=>item.eventId),...workspace.transferDecisions?.dismissed??[]
-  ]));
-  events=reconcileManualTransfers(events,reviewMap);
+  reconcileTransfers(events,sourceRows,peers,reviewMap,excludedTransfers);
+  reconcileTargetedTransfers(events,sourceRows,peers,reviewMap,excludedTransfers);
+  reconcileBrokerFunding(events,sourceRows,peers,excludedTransfers,reviewMap);
+  events=reconcileManualTransfers(events,reviewMap,excludedTransfers,peers);
   const transfers=transactionTransferRoutes(events);
-  const transferReview=transferIssues(events,sourceRows,workspace.transferDecisions??{},excludedTransfers);
+  const transferReview=transferIssues(events,sourceRows,decisions,excludedTransfers,peers);
   const transferReviewIds=new Set(transferReview.map(item=>item.eventId));
   for (const event of events) {
     if (event.valueEur!==null || !['EXPENSE','REFUND','INCOME','DIVIDEND','DEPOSIT','WITHDRAWAL'].includes(event.kind)) continue;
@@ -829,7 +871,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const aiReviewedCategories=[...aiReviewed.values()].sort((a,b)=>Number(a.confidence==='high')-Number(b.confidence==='high')||Number(b.proposed)-Number(a.proposed));
   return {
     year, years: [...new Set(events.flatMap(e => [Number(taxDate(e.date).slice(0,4)),Number((e.receiptDay??taxDate(e.date)).slice(0,4))]).concat(year))].sort((a,b) => b-a),
-    events, valuationEvents, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registryAccounts(workspace, events), theme: workspace.theme ?? 'light',
+    events, valuationEvents, transfers, holdings, tax, expenses, income, investmentFunding:investmentFunding(events,accounts,resolveFx,year,bankInvestments), groups, imports, settings, rules, accounts, rates, assets, referencePrices, spendingCategories, incomeCategories, statementAccounts, snapshotDifferences, snapshotAccounts, accountValues, vidAccounts: registered, theme: workspace.theme ?? 'light',
     categoryCandidates,categoryRetryCandidates,categoryHints,categoryReviewCoverage,backgroundMarketPrices:workspace.backgroundMarketPrices===true,categoryAiEnabled:workspace.categoryAiEnabled===true,categoryOpenAiKeySaved:!!workspace.categoryOpenAiKey,
     statementProfiles:workspace.statementProfiles??[],customViews:workspace.customViews??[],
     taxAiReviewed,taxAiEvidence,taxAiPending,taxAiVersion:hash(JSON.stringify([

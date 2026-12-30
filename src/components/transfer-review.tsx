@@ -50,11 +50,11 @@ export function TransferReview({data,busy,labelAccount,save,openEvent,analyze,pr
  const apply=(ids:string[])=>save('transfers/apply-ai?year='+data.year,{ids});
  return <section className="panel transfer-review" aria-labelledby="transfer-review-title">
   <div className="panel-title"><div><h2 id="transfer-review-title">Transfers to complete</h2>
-   <p role="status">{data.transferGroups.length} groups · {incomplete} {incomplete===1?'transfer is':'transfers are'} missing a side · {issues.length-incomplete} possible {issues.length-incomplete===1?'pair':'pairs'} counted as spending and income
+   <p role="status">{data.transferGroups.length} groups · {incomplete} {incomplete===1?'transfer is':'transfers are'} awaiting a matching entry · {issues.length-incomplete} possible {issues.length-incomplete===1?'transfer':'transfers'}
     {elsewhere>0&&<> · {elsewhere} in other years</>}</p></div>
    {data.categoryAiEnabled&&(!!data.transferAiPending.length||progress)&&<button type="button" disabled={busy} onClick={analyze}>Analyze transfers with AI</button>}
   </div>
-  {groups.some(g=>!g.target)&&<p>{groups.filter(g=>!g.target).length} groups need account evidence. Choose the other account once per recurring pattern or import its statement. AI skips groups without a reliable match.</p>}
+  {groups.some(g=>!g.target&&!g.items[0].expectedAccount)&&<p>{groups.filter(g=>!g.target&&!g.items[0].expectedAccount).length} groups need account evidence. Match individual entries or import the other statement. Save a recurring pattern when available. AI skips groups without a reliable match.</p>}
   {progress&&<p role="status">Analyzing transfer groups · {progress.done} of {progress.total}</p>}
   {!!drafts.length&&<section aria-label="AI-reviewed transfers">
    <div className="panel-title"><h3>AI-reviewed transfers</h3>
@@ -73,8 +73,9 @@ export function TransferReview({data,busy,labelAccount,save,openEvent,analyze,pr
    {groups.slice(0,limit).map(group=>group.items.length===1?<TransferRow key={group.id} issue={group.items[0]}
     accounts={accounts} labelAccount={labelAccount} busy={busy} save={save} openEvent={openEvent} year={data.year} group={group}/>:
     <li key={group.id}><details className="review-group">
-     <summary><strong>{group.label}</strong> · {group.items.length} entries <small>{labelAccount(group.items[0].account)}</small></summary>
-     <GroupRule group={group} accounts={accounts} labelAccount={labelAccount} busy={busy} year={data.year} save={save}/>
+     <summary><strong>{group.label}</strong> · {group.items.length} entries <small>{labelAccount(group.items[0].account)}
+      {group.items[0].expectedAccount&&<> {group.items[0].missing==='source'?'from':'to'} {labelAccount(group.items[0].expectedAccount)}</>}</small></summary>
+     {group.canRemember&&<GroupRule group={group} accounts={accounts} labelAccount={labelAccount} busy={busy} year={data.year} save={save}/>}
      <ul className="transfer-review-list"><TransferExamples group={group} accounts={accounts} labelAccount={labelAccount} busy={busy} save={save} openEvent={openEvent} year={data.year}/></ul>
     </details></li>)}
   </ul>
@@ -120,8 +121,9 @@ function TransferRow({issue,accounts,labelAccount,busy,save,openEvent,year,group
   <div className="transfer-review-summary">
    <button type="button" className="text-button" onClick={()=>openEvent(issue.eventId)}>{issue.description}</button>
    <span>{issue.date} · {labelAccount(issue.account)} · <strong>{amountText(issue.amount,issue.currency)}</strong></span>
-   <span className={'badge '+(issue.status==='incomplete'?'amber':'')}>{issue.status==='incomplete'?'Missing '+issue.missing:'Possible transfer'}</span>
+   <span className={'badge '+(issue.status==='incomplete'?'amber':'')}>{issue.expectedAccount?'Unpaired · '+(issue.missing==='source'?'from ':'to ')+labelAccount(issue.expectedAccount):issue.status==='incomplete'?'Missing '+issue.missing:'Possible transfer'}</span>
   </div>
+  {issue.expectedAccount&&<small>{issue.candidates.length?'Check the matching entries before choosing one.':'No matching entry yet. Ledger will check again on import.'}</small>}
   <form className="transfer-review-editor" onSubmit={async event=>{
    event.preventDefault();
    if(!choice)return;
