@@ -1,3 +1,7 @@
+import {categoryTools,taxTools,transferQueueTools} from './mcp-review-queues';
+import {transactionTools} from './mcp-transactions';
+import {viewTools} from './mcp-views';
+import {statementTools} from './mcp-statements';
 import {investmentAccounts} from './evolution';
 import {D,taxDate} from './money';
 import {z} from 'zod';
@@ -5,6 +9,7 @@ import {categorize,categoryMatchText} from './engine';
 import {state,record,type VaultWorkspace} from './vault-workspace';
 import {runWorkflow,workflowDefinitions} from './mcp-workflows';
 
+const assistantTools=[...categoryTools,...taxTools,...transferQueueTools,...transactionTools,...viewTools,...statementTools];
 const year=z.number().int().min(2000).max(2100);
 const yearArgs=z.strictObject({year});
 const ruleArgs=z.strictObject({merchant:z.string().trim().min(3).max(80),category:z.string().trim().min(1).max(60)});
@@ -13,7 +18,8 @@ export const definitions:{name:string;description:string;schema:z.ZodType;write?
   {name:'portfolio_summary',description:'Read EUR investment and non-investment totals, combined account value and investment price coverage',schema:z.strictObject({})},
   {name:'merchant_review',description:'Read uncategorized merchant descriptions for a year and available categories',schema:yearArgs.extend({offset:z.number().int().min(0).default(0)})},
   {name:'add_merchant_rule',description:'Preview and request approval in Ledger for a new merchant category rule',schema:ruleArgs,write:true},
-  ...workflowDefinitions
+  ...workflowDefinitions,
+  ...assistantTools
 ];
 export const writesTool=(name:string)=>definitions.some(d=>d.name===name&&d.write);
 export function allowed(w:VaultWorkspace,name:string){return w.mcpPermissions?.includes(name)===true;}
@@ -22,6 +28,8 @@ export function listTools(w:VaultWorkspace){
 }
 export function runTool(w:VaultWorkspace,name:string,args:unknown,approve:(s:string)=>boolean):unknown{
   if(!allowed(w,name))throw Error('Permission denied');
+  const tool=assistantTools.find(tool=>tool.name===name);
+  if(tool)return tool.run(w,args,approve);
   if(name==='portfolio_summary'){
     z.strictObject({}).parse(args);
     const asOf=taxDate(new Date().toISOString());

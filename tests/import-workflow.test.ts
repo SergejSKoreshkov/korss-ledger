@@ -1165,3 +1165,59 @@ test('imports Revolut Personal balances and pairs savings across separate overla
   assert.equal(result.accountValues.find(item=>item.account===account?.account)?.amountEur,value);
  }
 });
+
+test('when later AI batches reuse a proposed category it stays reviewable until approved',async context=>{
+ const {workspace,add,vault}=fixture();
+ workspace.categoryAiEnabled=true;
+ add('bank.csv','Date,Description,Amount,Currency,Merchant\n'+Array.from('abcdefghijklmnopq',letter=>
+  '2026-01-03,Tessel '+letter+',-3,EUR,Tessel '+letter).join('\n'));
+ let calls=0;
+ context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
+  const input=categoryAiRequest.parse(JSON.parse(String(options?.body)));
+  if(calls++)assert.ok(input.categories.spending.includes('Cycling'));
+  return Response.json(input.entries.map(row=>({...row,category:'Cycling',confidence:'high',alias:null,proposed:calls===1})));
+ });
+ await analyzeCategories(vault,2026);
+ const data=state(workspace,2026);
+ assert.equal(calls,2);
+ assert.equal(data.aiReviewedCategories.length,17);
+ assert.ok(data.aiReviewedCategories.every(row=>row.proposed));
+ assert.equal(data.pendingCategories.length,0);
+ assert.ok(!data.spendingCategories.includes('Cycling'));
+});
+
+test('missing tax answers stay pending, but an explicit abstention moves to manual review',async context=>{
+ const {workspace,add,vault}=fixture();
+ workspace.categoryAiEnabled=true;
+ add('crypto_sample.csv','Timestamp (UTC),Transaction Description,Currency,Amount,To Currency,To Amount,Native Currency,Native Amount,Native Amount (in USD),Transaction Kind,Transaction Hash\n'+
+  '2026-01-03 12:00:00,Reward,ETH,0.01,,,EUR,21,23,promotion_reward,\n'+
+  '2026-01-04 12:00:00,Purchase cashback,ETH,0.01,,,EUR,2,2,card_cashback,\n');
+ let calls=0;
+ context.mock.method(globalThis,'fetch',async (_url:RequestInfo|URL,options?:RequestInit)=>{
+  const {entries}=taxAiRequest.parse(JSON.parse(String(options?.body)));
+  assert.equal(entries.length,2-calls);
+  return Response.json([{id:0,treatment:calls++?null:'income'}]);
+ });
+ await assert.rejects(analyzeTaxReviews(vault,2026,()=>{}),/omitted/);
+ assert.equal(state(workspace,2026).taxAiReviewed.length,1);
+ assert.equal(state(workspace,2026).taxAiPending.length,1);
+ await analyzeTaxReviews(vault,2026,()=>{});
+ assert.equal(state(workspace,2026).taxAiPending.length,0);
+ assert.equal(state(workspace,2026).groups.length,2);
+ assert.equal(workspace.reviews.length,0);
+});
+
+test('transfer analysis retries omitted rows without persisting an invented rejection',async context=>{
+ const {workspace,add,vault}=fixture();
+ workspace.categoryAiEnabled=true;
+ workspace.accounts.push({...defaultAccount('demo-savings'),displayName:'Swedbank Savings'});
+ add('swedbank.csv','Klienta konts;Ieraksta tips;Datums;Saņēmējs/Maksātājs;Informācija saņēmējam;Summa;Valūta;Debets/Kredīts;Arhīva kods;Maksājuma veids;\n'+
+  'LV00HABA0000000000001;20;01.02.2026;Example;Izmaksa no Krājrīka;55;EUR;K;ref55;TRANSFER;\n');
+ let calls=0;
+ context.mock.method(globalThis,'fetch',async ()=>Response.json(calls++?[{id:0,suggest:true}]:[]));
+ await assert.rejects(analyzeTransferGroups(vault,2026,()=>{}),/omitted/);
+ assert.equal(state(workspace,2026).transferAiPending.length,1);
+ await analyzeTransferGroups(vault,2026,()=>{});
+ assert.equal(state(workspace,2026).transferAiReviewed.length,1);
+ assert.equal(Object.keys(workspace.transferRules??{}).length,0);
+});

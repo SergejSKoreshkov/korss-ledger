@@ -16,11 +16,13 @@ export async function executeMcpTool(vault:ClientVault,name:string,args:unknown,
   });
 
   let message:string;
+  let revision:number|undefined;
   try{
     // Every write asks for approval before changing state. Release the read queue
     // while the user decides, so permissions can still be changed.
     return await vault.read(workspace=>{
       checkRequest();
+      revision=vault.revision?.();
       return runTool(workspace,name,args,prompt=>{throw new ApprovalRequired(prompt);});
     });
   }catch(error){
@@ -32,6 +34,7 @@ export async function executeMcpTool(vault:ClientVault,name:string,args:unknown,
   checkRequest();
   return vault.update(workspace=>{
     checkRequest();
+    if(revision!==vault.revision?.())throw Error('Ledger changed while waiting for approval. Review the current data again.');
     return runTool(workspace,name,args,prompt=>{
       checkRequest();
       if(prompt!==message)throw Error('The operation changed. Request approval again.');

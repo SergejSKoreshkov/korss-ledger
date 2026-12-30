@@ -36,7 +36,7 @@ export async function suggestStatementProfile(input:Input,key:string,model:strin
  if(!output.target||!targets.includes(output.target))return {...output,target:null,fields:[]};
  const allowed=new Set(fieldsFor(output.target)),columns=new Set(input.columns.map(item=>item.id)),used=new Set<number>();
  return {...output,fields:output.fields.filter(item=>{
-  if(!allowed.delete(item.field)||!columns.has(item.id)||used.has(item.id))return false;
+  if(!columns.has(item.id)||used.has(item.id)||!allowed.delete(item.field))return false;
   used.add(item.id);return true;
  })};
 }

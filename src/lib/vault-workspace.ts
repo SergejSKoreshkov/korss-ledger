@@ -17,7 +17,7 @@ import {taxAiCase,type TaxAiSuggestion} from './tax-review-ai';
 import {applyTransferRules,groupTransferIssues,type TransferRule} from './transfer-review-rules';
 import {instrumentId, type PricePoint} from './price-history';
 import type {MarketRequest} from './market-feeds';
-import {bankAccountKey, normalize} from './normalize';
+import {applyEventReview,bankAccountKey, normalize} from './normalize';
 import type {BankBalance} from './bank-import';
 import {hash, parseStatement} from './parser';
 import {matchingProfiles,profileSchema,readStatementTable,statementInputFor,StatementMappingRequired,type ProfileConfig,type StatementProfile} from './statement-profiles';
@@ -524,7 +524,7 @@ function statementPrices(events:Event[],fx:FxLookup):PricePoint[] {
     if(!['BUY','SELL'].includes(event.kind)||D(event.quantity).lte(0)||!event.legs.some(leg=>leg.asset===key))continue;
     const value = rate ? D(event.gross).mul(rate.eurPerUnit) : event.valueEur ? D(event.valueEur) : null;
     if (!value || value.lte(0)) continue;
-    prices.set(id,{key,day,price:value.div(event.quantity).toFixed(),source:'Statement execution'});
+    prices.set(id,{key,day,price:value.div(event.quantity).toFixed(),source:event.rawKind==='manual'?'Manual execution':'Statement execution'});
   }
   return [...prices.values()];
 }
@@ -552,7 +552,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const today=taxDate(new Date().toISOString());
   const marketPoints=Object.entries(workspace.marketSeries??{}).flatMap(([key,series])=>series.points.filter(point=>point.day<=today).map(point=>({...point,key})));
   const resolveFx=fxLookup(rates,marketPoints);
-  let events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>({...event}))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  let events = [...normalize(rows, reviewMap), ...workspace.manual.map(event=>applyEventReview({...event},reviewMap[event.id]))].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const bankTargets=new Map(rows.filter(row=>row.format.startsWith('bank-')).map(row=>[row.fingerprint,
     trackedBankAccount(workspace,row.scope,row.data.Account??'')]));
   for(const event of events){const target=bankTargets.get(event.sourceIds[0]??event.id);if(target)event.account=target;}
@@ -674,7 +674,7 @@ function calculateState(workspace: VaultWorkspace, year: number) {
   const observations=[...cachedQuotes,...marketPoints,...cashPrices(rates),...statementPrices(events,resolveFx),
     ...importedPrices(rows,rates,undefined,resolveFx),...savedPrices,...manualPrices];
   const sourcePriority=(source:string)=>{
-    const priorities:Record<string,number>={'Manual':6,'Imported close':5,'Statement execution':4,'Statement valuation':3,'Verified FX':2};
+    const priorities:Record<string,number>={'Manual':6,'Imported close':5,'Statement execution':4,'Manual execution':4,'Statement valuation':3,'Verified FX':2};
     return priorities[source]??1;
   };
   const observationsByDay=new Map<string,PricePoint>();

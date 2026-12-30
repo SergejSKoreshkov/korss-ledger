@@ -121,7 +121,7 @@ export function reconcileTransfers(events:Event[], rows:Map<string,SourceRow>, p
  pairUnique(cash,(out,into)=>{
   if(!agrees(out,into)||into.row?.format!=='cdc-card')return false;
   if(out.row?.format==='cdc-cash'||out.row?.format==='cdc-crypto')return out.row.scope===into.row.scope;
-  return !!out.row?.format.startsWith('bank-')&&/crypto[ .]com/i.test(out.event.description);
+  return !!out.row?.format.startsWith('bank-')&&/\bcrypto[ .]com\b/i.test(out.event.description);
  },classifyCash('card'),true);
  // One statement may omit the counterparty. Only use a unique, compatible bank movement.
  const plausible=(item:Movement)=>['INTERNAL','DEPOSIT','WITHDRAWAL'].includes(item.event.kind)||

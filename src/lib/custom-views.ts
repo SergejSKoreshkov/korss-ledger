@@ -23,7 +23,7 @@ type Settings=z.infer<typeof viewSettings>;
 type Rule=z.infer<typeof viewRule>;
 type Allocation=z.infer<typeof split>;
 export type ViewDirection='income'|'spending';
-export type ViewSuggestion={eventId:string;groupId:string;reason:string;merchant:string};
+export type ViewSuggestion={eventId:string;groupId:string;reason:string;merchant:string;category?:string;direction?:ViewDirection};
 type Assignment={eventId:string;parts:Allocation};
 type SavedRule=Rule&{id:string};
 type Undo={kind:'assign';before:Assignment[];ids:string[]}|{kind:'rule';rule:SavedRule;removed:boolean};
@@ -84,6 +84,9 @@ function resolver(view:CustomView,rows:Transaction[]){
  };
  return resolve;
 }
+export function currentSuggestion(item:ViewSuggestion|undefined,row:ViewTransaction){
+ return item&&item.merchant===row.merchant&&(!item.category||item.category===row.category)&&(!item.direction||item.direction===row.direction)?item:undefined;
+}
 export function customViewReport(view:CustomView,rows:Transaction[],filters:{account:string;month:string},history=rows){
  const resolve=resolver(view,history);
  const aggregates=new Map([...view.groups,{id:'',name:'Unassigned'}].map(group=>[group.id,{...group,spending:D(0),income:D(0),count:0}]));
@@ -114,7 +117,7 @@ export function customViewReport(view:CustomView,rows:Transaction[],filters:{acc
    }
    return {id:part.groupId,name:group.name,amount:amount?.toFixed(2)??null};
   });
-  return {...row,shares,reason,suggestion:parts.length?undefined:suggestions.get(row.event.id)};
+  return {...row,shares,reason,suggestion:reason==='Unassigned'?currentSuggestion(suggestions.get(row.event.id),row):undefined};
  });
  const groups=[...aggregates.values()];
  const total=(direction:ViewDirection)=>groups.reduce((sum,item)=>sum.plus(item[direction]),D(0)).toFixed(2);
@@ -212,10 +215,13 @@ export function unassignedViewRows(view:CustomView,history:Transaction[]){
 }
 export function reviewViewSuggestions(view:CustomView,ids:string[],accept:boolean,history:Transaction[]){
  const pending=view.suggestions.filter(item=>ids.includes(item.eventId));
- if(!pending.length)return;
+ if(!pending.length||pending.length!==ids.length)throw Error('Suggestions changed. Check the current list.');
  if(accept){
-  const unresolved=new Set(unassignedViewRows(view,history).map(row=>row.event.id));
-  const assignments=pending.filter(item=>unresolved.has(item.eventId)&&view.groups.some(group=>group.id===item.groupId));
+  const unresolved=new Map(unassignedViewRows(view,history).map(row=>[row.event.id,row]));
+  const assignments=pending.filter(item=>{
+   const row=unresolved.get(item.eventId);
+   return row&&currentSuggestion(item,row)&&view.groups.some(group=>group.id===item.groupId);
+  });
   if(assignments.length!==pending.length)throw Error('A suggestion no longer applies. Dismiss it or review the updated transactions.');
   view.undo={kind:'assign',before:[],ids:assignments.map(item=>item.eventId)};
   view.assignments.push(...assignments.map(item=>({eventId:item.eventId,parts:[{groupId:item.groupId,basisPoints:10000}]})));

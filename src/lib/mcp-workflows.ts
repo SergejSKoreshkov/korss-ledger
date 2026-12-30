@@ -1,3 +1,5 @@
+import {simulateRule} from './workspace-insights';
+import {statementBytes,statementFile} from './mcp-statements';
 import {priceCoverage} from './coverage';
 import {resolveMarket} from './market-feeds';
 import {builtinStatementProfiles} from './statement-profiles';
@@ -20,9 +22,9 @@ const money=z.string().regex(/^\d{1,15}(\.\d{1,12})?$/);
 const groupDecision=z.strictObject({year,groupId:z.string().length(64),treatment:z.enum(groupTreatments),note});
 const itemDecision=z.strictObject({year,eventId:identifier,treatment:z.enum(['income','exempt','rebate','reviewed','zero-basis']).optional(),basisEur:money.optional(),receivedAt:z.iso.date().optional(),note});
 const merchantDecision=z.strictObject({year,eventId:identifier,category:z.string().trim().min(1).max(60)});
-const importDecision=z.strictObject({filename:z.string().regex(/^[^/\\]{1,120}\.(csv|xml)$/i),contents:z.string().min(1).max(15000),scope:z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).default('main')});
+const importDecision=statementFile;
 const token=z.string().length(64);
-const accountName=identifier.max(60);
+const accountName=identifier.max(100);
 const daily=z.strictObject({kind:z.enum(['EXPENSE','INCOME','INTERNAL']),account:accountName,destination:accountName.optional(),date:z.iso.date(),
  amount:z.string().regex(/^\d{1,12}(\.\d{1,2})?$/),description:z.string().trim().min(1).max(200),category:z.string().max(60).optional()});
 const categoryName=z.strictObject({name:z.string().trim().min(1).max(60)});
@@ -94,8 +96,8 @@ export const workflowDefinitions=[
  {name:'apply_review_item',description:'Request Ledger approval for a previewed draft decision on a single event',schema:itemDecision.extend({token}),write:true},
  {name:'preview_spending_category',description:'Preview a category correction for a single transaction',schema:merchantDecision},
  {name:'apply_spending_category',description:'Request Ledger approval for a previewed spending category correction',schema:merchantDecision.extend({token}),write:true},
- {name:'preview_statement_import',description:'Parse a small CSV or XML statement and preview its impact without saving',schema:importDecision},
- {name:'apply_statement_import',description:'Request Ledger approval to import a previewed small CSV or XML statement',schema:importDecision.extend({token}),write:true}
+ {name:'preview_statement_import',description:'Parse a small CSV, JSON, spreadsheet or XML statement and preview its impact without saving',schema:importDecision},
+ {name:'apply_statement_import',description:'Request Ledger approval to import a previewed small CSV, JSON, spreadsheet or XML statement',schema:importDecision.extend({token}),write:true}
 ];
 const evidenceFields=new Set(['Date','Timestamp (UTC)','Date sold','Date acquired','Settlement Date','Ticker','Symbol','ISIN','Security name','Country','Type','Transaction Kind','Transaction Description','Currency','Quantity','Amount','Gross amount','Gross proceeds','Withholding tax','Net Amount','Cost basis','Price per share','Total Amount','Fee','Native Currency','Native Amount','To Currency','To Amount','Transaction Hash','Description','Kind']);
 const shortened=(value:string)=>value.slice(0,200);
@@ -129,7 +131,8 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  switch(name){
  case 'list_transfer_groups':
    return page(data.transferGroups.map(g=>({id:g.id,label:g.label,account:g.items[0].account,missing:g.items[0].missing,
-     count:g.items.length,expectedAccount:g.items[0].expectedAccount,candidate:g.target,evidence:g.evidence,canRemember:g.canRemember})),from);
+     count:g.items.length,expectedAccount:g.items[0].expectedAccount,candidate:g.target,evidence:g.evidence,canRemember:g.canRemember,
+     aiStatus:!g.target||!g.evidence?'manual':w.transferAiAccepted?.[g.id]===undefined?'pending':w.transferAiAccepted[g.id]?'staged':'dismissed'})),from);
  case 'list_transfer_rules':
    return page(Object.entries(data.transferRules).map(([id,rule])=>({id,...rule})),from);
  case 'remember_transfer_group':{
@@ -138,8 +141,10 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    if(!group?.canRemember||account===group.items[0].account||!data.accounts.some(a=>a.account===account))throw Error('Check the transfer group and other account.');
    const item=group.items[0];
    const route=item.missing==='source'?[account,item.account]:[item.account,account];
-   if(!approve('Remember “'+group.label+'” from '+route[0]+' to '+route[1]+'? Applies to '+group.items.length+' entries in '+year+', other years and future matches.'))throw Error('User declined');
-   return api('transfers/remember?year='+year,{id:groupId,account});
+   const {next,preview,result}=await simulateRule(w,'transfers/remember?year='+year,{id:groupId,account},year);
+   if(!approve('Remember “'+group.label+'” from '+route[0]+' to '+route[1]+'? Changes '+preview.count+' entries across all years and applies to future matches.'))throw Error('User declined');
+   Object.assign(w,next);
+   return result;
  }
  case 'remove_transfer_rule':{
    const {id}=ruleId.parse(args);
@@ -176,13 +181,14 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    return page(data.customViews.map(({id,name,direction,groups})=>({id,name,direction,groups})),from);
  case 'custom_view_summary':{
    const {id}=z.object({id:identifier}).parse(args);
-   const {groups,income,spending,missing}=customViewReport(getCustomView(w,id),viewTransactions(w,data),{account:'',month:''});
+   const {groups,income,spending,missing}=customViewReport(getCustomView(w,id),viewTransactions(w,data),{account:'',month:''},viewTransactions(w,data,true));
    return {year:y,groups,income,spending,missing};
  }
  case 'review_progress':
    return {year:y,taxGroups:data.groups.length,taxSuggestions:data.taxAiReviewed.length,taxEvidence:data.taxAiEvidence.length,
      transferGroups:data.transferGroups.length,transferSuggestions:data.transferAiReviewed.length,manualCategoryGroups:data.pendingCategories.length,
-     categorySuggestionsAllYears:data.aiReviewedCategories.length};
+     categorySuggestionsAllYears:data.aiReviewedCategories.length,categoryCoverage:data.categoryReviewCoverage,
+     taxPending:data.taxAiPending.length,transferPending:data.transferAiPending.length};
 
  case 'create_manual_account':{
    const input=createCashAccount.parse(args);
@@ -241,9 +247,12 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    if(!categories.includes(input.category)||categoryMatchText(input.contains).length<2||/[\r\n]/.test(input.contains))throw Error('Choose an existing category and one matching phrase');
    const previous=w.rules.find(rule=>(rule.direction??'spending')===input.direction
      &&categoryMatchText(rule.contains)===categoryMatchText(input.contains));
-   if(!approve('Match '+input.direction+' using “'+input.contains+'” → “'+input.category+'”?'+
-      (previous?' This replaces the existing rule for '+previous.category+'.':' Matching past and future transactions are affected.')))throw Error('User declined');
-   return api('categories/rule',input);
+   const {next,preview,result}=await simulateRule(w,'categories/rule',input,y);
+   if(!approve('Match '+input.direction+' by '+input.matchMode+' using “'+input.contains+'” → “'+input.category+'”? '+
+      'Changes '+preview.count+' current transactions and applies to future imports.'+
+      (previous?' This replaces the existing rule for '+previous.category+'.':'')))throw Error('User declined');
+   Object.assign(w,next);
+   return result;
  }
  case 'remove_category_rule':{
    const {id}=ruleId.parse(args);
@@ -291,12 +300,14 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    const entry=daily.parse(args);
    if(!data.accounts.some(a=>a.account===entry.account)||entry.destination&&!data.accounts.some(a=>a.account===entry.destination)
       ||entry.category&&!(entry.kind==='INCOME'?data.incomeCategories:data.spendingCategories).includes(entry.category))throw Error('Select existing accounts and category');
+   if(entry.kind==='INTERNAL'?entry.category!==undefined:entry.destination!==undefined)throw Error('Use a destination for transfers and a category for income or spending.');
    if(Number(entry.amount)<=0||entry.kind==='INTERNAL'&&(!entry.destination||entry.destination===entry.account))throw Error('Invalid amount or destination');
    if(!approve('Record '+entry.kind.toLowerCase()+' of EUR '+entry.amount+' on '+entry.date+' in '+entry.account+
-       (entry.destination?' to '+entry.destination:'')+'? '+entry.description))throw Error('User declined');
-   const result=await api('daily',entry);
+       (entry.destination?' to '+entry.destination+' (record only, no payment sent)':entry.category?' · '+entry.category:'')+'? '+entry.description))throw Error('User declined');
+   const before=w.manual.length;
+   await api('daily',entry);
    record(w,'mcp.daily.create',{kind:entry.kind,date:entry.date});
-   return result;
+   return {ok:true,eventIds:w.manual.slice(before).map(e=>e.id)};
  }
  case 'link_vid_account':{
    const link=vidLink.parse(args);
@@ -332,11 +343,15 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
      .map(({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})=>({account,key,quantity,value,price,provider,asOf,warning,estimated,stale})),from);
  case 'portfolio_history':
    return page(portfolioHistory(w,fields.account??'',fields.days??90).history.map(({accounts:_,actions:_actions,...point})=>point),from);
- case 'list_transactions':
-   return page(data.events.filter(e=>taxDate(e.date).startsWith(String(y))&&(!fields.account||e.account===fields.account)
+ case 'list_transactions':{
+   const budget=new Map([...data.expenses.rows,...data.income.rows].map(row=>[row.eventId,row]));
+   return page(data.events.filter(e=>taxDate(e.date).startsWith(String(y))&&(!fields.account||e.account===fields.account||!e.transfer?.peerId&&e.transfer?.account===fields.account)
      &&(!fields.search||[e.description,e.symbol,e.rawKind].some(f=>f.toLowerCase().includes(fields.search!.toLowerCase()))))
      .map(e=>({eventId:e.id,account:e.account,date:e.date,kind:e.kind,symbol:e.symbol,description:shortened(e.description),quantity:e.quantity,
-       currency:e.currency,gross:e.gross,valueEur:e.valueEur,transfer:e.transfer,warnings:e.warnings.map(shortened)})),from);
+       currency:e.currency,gross:e.gross,valueEur:e.valueEur,transfer:e.transfer,route:data.transfers[e.id],source:e.rawKind,
+       signedQuantity:e.legs.length===1?e.legs[0].quantity:null,category:budget.get(e.id)?.category,pendingCategory:budget.get(e.id)?.pendingCategory,
+       warnings:e.warnings.map(shortened)})),from);
+ }
  case 'spending_summary':
    return {year:y,total:data.expenses.total,categories:data.expenses.categories,months:data.expenses.months,missingFx:data.expenses.rows.filter(r=>r.missingFx).length};
  case 'list_tax_items':{
@@ -350,11 +365,11 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
      missingFx:data.tax.warnings.filter(item=>/FX rate|exchange rate/i.test(item.message)).length,quarters:data.tax.quarters,
      pendingReviews:data.groups.reduce((n,g)=>n+g.items.length,0)};
  case 'list_review_groups':
-   return page(data.groups.map(g=>({groupId:hash(g.key),account:g.account,source:g.source,reason:g.reason,kind:g.kind,count:g.items.length,bulk:g.bulk})),from);
+   return page(data.groups.map(g=>({groupId:hash(g.key),account:g.account,source:g.source,reason:g.reason,kind:g.kind,count:g.items.length,bulk:g.bulk,allowedTreatments:allowedGroupTreatments(g)})),from);
  case 'list_review_items':
    return page(requireGroup(data,fields.groupId!).items.map(i=>({...i,description:shortened(i.description),warnings:i.warnings.map(shortened)})),from);
  case 'transaction_evidence': {
-   const event=data.events.find(e=>e.id===fields.eventId&&taxDate(e.date).startsWith(String(y)));
+   const event=data.events.find(e=>e.id===fields.eventId&&[e.receiptDay,taxDate(e.date)].some(d=>d?.startsWith(String(y))));
    if(!event)throw Error('Transaction does not exist in this year');
    const ids=new Set(event.sourceIds);
    return {eventId:event.id,kind:event.kind,symbol:event.symbol,date:event.date,treatment:event.treatment,nativeAmount:event.gross,
@@ -370,7 +385,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    if(!allowedGroupTreatments(group).includes(v.treatment))throw Error('This treatment cannot be applied to this group');
    const ids=new Set(group.items.map(i=>i.eventId));
    const records=data.events.filter(e=>ids.has(e.id));
-   const confirmation=previewHash(v,records.map(e=>[e.id,e.valueEur,e.treatment,e.warnings]));
+   const confirmation=previewHash(v,reviewGroupVersion(group),records.map(e=>[e.id,e.valueEur,e.treatment,e.warnings]),w.reviews.filter(r=>ids.has(r.eventId)));
    const result={token:confirmation,count:records.length,knownValueEur:records.reduce((n,e)=>n.plus(value(e)),D(0)).toFixed(2),missingValuations:records.filter(e=>e.valueEur===null).length};
    if(name==='preview_review_group')return result;
    requireApproval(parsed.token,confirmation,approve,'Save draft treatment “'+v.treatment+'” for '+result.count+' '+y+' records? Known EUR receipts: '+result.knownValueEur+'. Evidence: '+v.note);
@@ -381,16 +396,19 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  case 'apply_review_item': {
    const parsed=toolDecision(args,itemDecision);
    const v=parsed.values as z.infer<typeof itemDecision>;
-   const e=data.events.find(e=>e.id===v.eventId&&taxDate(e.date).startsWith(String(y))&&e.warnings.length>0);
+   const e=data.events.find(e=>e.id===v.eventId&&(e.receiptDay??taxDate(e.date)).startsWith(String(y))&&e.warnings.length>0);
    if(!e||!v.treatment&&v.basisEur===undefined&&!v.receivedAt)throw Error('Select a pending event and a decision');
-   if(v.treatment==='rebate'&&e.kind!=='CASHBACK'||v.receivedAt&&e.kind!=='SELL')throw Error('Decision does not match the transaction type');
+   if(e.kind==='DIVIDEND'&&(!v.treatment||!['income','exempt'].includes(v.treatment)||v.basisEur!==undefined))throw Error('Choose a dividend treatment with evidence.');
+   if(e.kind==='SELL'&&v.receivedAt&&(v.receivedAt<taxDate(e.date)||v.receivedAt>today()))throw Error('Check the receipt date.');
+   if(e.rawKind==='manual'&&e.kind==='TRANSFER_IN'&&(v.basisEur===undefined||v.treatment)||v.treatment==='rebate'&&e.kind!=='CASHBACK'||v.receivedAt&&e.kind!=='SELL')throw Error('Decision does not match the transaction type');
    const previous=w.reviews.find(r=>r.eventId===e.id);
    const confirmation=previewHash(v,e.id,e.warnings,previous);
    const result={token:confirmation,eventId:e.id,date:e.date,symbol:e.symbol,warnings:e.warnings,proposed:v};
    if(name==='preview_review_item')return result;
    const proposal=[v.treatment,v.basisEur===undefined?null:'EUR basis '+v.basisEur,v.receivedAt?'receipt '+v.receivedAt:null].filter(Boolean).join(', ');
    requireApproval(parsed.token,confirmation,approve,'Save draft review for '+e.symbol+' on '+taxDate(e.date)+'? '+proposal+'. Evidence: '+v.note);
-   await api('review?year='+y,{eventId:v.eventId,treatment:v.treatment,basisEur:v.basisEur,receivedAt:v.receivedAt,note:v.note});
+   const {year:_year,...review}=v;
+   await api('review?year='+y,review);
    return {saved:1};
  }
  case 'preview_spending_category':
@@ -410,13 +428,12 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
    const parsed=toolDecision(args,importDecision);
    const v=parsed.values as z.infer<typeof importDecision>;
    const copy=structuredClone(w);
-   const bytes=new TextEncoder().encode(v.contents);
-   if(bytes.length>16000)throw Error('Statement exceeds the MCP upload limit');
+   const bytes=statementBytes(v);
    const preview=previewImport(copy,v.filename,bytes,v.scope,[]);
-   // Fingerprint the current import set, not just its count, so changed workspace coverage invalidates old previews.
-   const confirmation=previewHash(v,w.imports.filter(i=>i.status==='committed').map(i=>i.id).sort());
-   const effectiveScope=copy.imports.find(item=>item.id===preview.id)!.scope;
-   if(name==='preview_statement_import')return {token:confirmation,format:preview.preview.format,scope:effectiveScope,added:preview.preview.added,
+   const {scope:effectiveScope,profile}=copy.imports.find(item=>item.id===preview.id)!;
+   const confirmation=previewHash(v,effectiveScope,profile,preview.preview.added,preview.preview.duplicates,
+     w.imports.filter(i=>i.status==='committed').map(i=>i.id).sort());
+   if(name==='preview_statement_import')return {token:confirmation,format:preview.preview.format,profile:profile?.name,scope:effectiveScope,added:preview.preview.added,
      duplicates:preview.preview.duplicates,duplicate:preview.duplicate};
    if(preview.duplicate)return {added:0,duplicate:true};
    requireApproval(parsed.token,confirmation,approve,'Import “'+v.filename+'” into account label “'+effectiveScope+'”? '+preview.preview.added+' new rows; '+preview.preview.duplicates+' duplicates.');

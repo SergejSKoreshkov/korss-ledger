@@ -55,7 +55,8 @@ export function taxAiCase(group:Group,events:Event[],byId:Map<string,Event>):{
 }{
  const source=group.source.toLowerCase();
  let direct:DirectEvidence|undefined;
- if(group.bulk&&group.account.endsWith(':cdc')){
+ if(group.bulk&&group.account.endsWith(':cdc')&&group.items.every(item=>
+   D(byId.get(item.eventId)?.legs[0]?.quantity??0).gt(0))){
   if(group.kind==='REWARD'&&['campaign_reward','promotion_reward','referral_bonus'].includes(source))direct='promotion_reward';
   if(group.kind==='REWARD'&&source==='staking_reward')direct='staking_reward';
   if(group.kind==='CASHBACK'&&(source==='card_purchase_cashback'||
