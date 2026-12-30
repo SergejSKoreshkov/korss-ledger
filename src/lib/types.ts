@@ -10,7 +10,7 @@ export type Event = {
  id: string; account: string; date: string; kind: Kind; sourceKind?: Kind; receiptDay?: string; snapshotQuantity?: string; description: string; symbol: string; assetClass: AssetClass;
  quantity: string; currency: string; gross: string; fee: string; valueEur: string | null; legs: Leg[];
  sourceIds: string[]; warnings: string[]; rawKind: string; execution?: {at:string; currency:string; price:string}; statementValuation?: {at:string; currency:string; price:string}; lots?: BrokerLot[]; country?: string; withholding?: string; basisEur?: string; treatment?: string;
- transfer?: {peerId:string; account:string};
+ transfer?: {peerId:string; account:string; reason?:import("./transfer-evidence").MatchReason};
 };
 export type ReviewValue = { kind?: string|null; basisEur?: string|null; receivedAt?: string|null; treatment?: string|null; note: string };
 export type FxValue = { date: string; currency: string; unitsPerEur: string; verified: boolean; source: string };

@@ -46,7 +46,7 @@ A workspace saves the original statement, selected parser configuration, confirm
 
 The same account movements drive balances, spending, income and portfolio history. Explicit transfer targets and saved routes can identify a matching entry up to three days away. When there are multiple possible matches the app keeps the transfer in review. Imported movements take precedence over provisional manual transfer legs. Linking a holdings snapshot to its account keeps the dated prices available while transaction history supplies the quantities.
 
-See [UX decisions and workflows](docs/ux.md) for daily entries, account management and portfolio analysis.
+See [account and transfer matching](docs/transfer-matching.md) for pairing rules, evidence and unresolved cases. See [UX decisions and workflows](docs/ux.md) for daily entries, account management and portfolio analysis.
 
 Read [statement coverage](docs/formats.md) and [tax and market data](docs/research.md) before relying on figures.
 

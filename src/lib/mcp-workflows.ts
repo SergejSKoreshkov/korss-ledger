@@ -129,7 +129,7 @@ export async function runWorkflow(w:VaultWorkspace,name:string,args:unknown,appr
  switch(name){
  case 'list_transfer_groups':
    return page(data.transferGroups.map(g=>({id:g.id,label:g.label,account:g.items[0].account,missing:g.items[0].missing,
-     count:g.items.length,candidate:g.target,evidence:g.evidence,canRemember:g.canRemember})),from);
+     count:g.items.length,expectedAccount:g.items[0].expectedAccount,candidate:g.target,evidence:g.evidence,canRemember:g.canRemember})),from);
  case 'list_transfer_rules':
    return page(Object.entries(data.transferRules).map(([id,rule])=>({id,...rule})),from);
  case 'remember_transfer_group':{

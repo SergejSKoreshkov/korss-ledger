@@ -1,3 +1,5 @@
+import {transferEntry} from './transfers';
+import {compatibleAmounts} from './transfer-evidence';
 import {z} from 'zod';
 import {csv} from './csv';
 import {budgetCategory,budgetDirection,categoryMatchText} from './engine';
@@ -62,23 +64,26 @@ const movementOf=(event:Event|undefined)=>event?.legs.length===1?D(event.legs[0]
 // A confirmed pair always names both sides: the outgoing entry is the source, the incoming one the destination.
 function saveTransferLink(workspace:VaultWorkspace,events:Event[],eventId:string,peerId:string){
   const event=events.find(item=>item.id===eventId),peer=events.find(item=>item.id===peerId);
-  if(!event||!peer||event.account===peer.account)throw Error('Choose a matching entry on another account.');
+  if(!event||!peer||event.account===peer.account||!transferEntry(event)||!transferEntry(peer))throw Error('Choose a matching entry on another account.');
   const amount=movementOf(event),other=movementOf(peer);
   const a=event.legs[0]?.asset,b=peer.legs[0]?.asset;
   if(a!==b&&!(a?.startsWith('cash:')&&b?.startsWith('cash:')))throw Error('Choose a matching asset or two cash accounts.');
   if(amount.isZero()||other.isZero()||amount.isNegative()===other.isNegative())throw Error('A transfer needs one outgoing and one incoming entry.');
+  const [out,into]=amount.isNegative()?[event,peer]:[peer,event];
+  if(!compatibleAmounts(out,into,new Map(workspace.rows.map(row=>[row.fingerprint,row]))))
+    throw Error('Transfer amounts or transaction IDs do not agree. Check the original entries and any documented fee.');
   for(const id of [eventId,peerId]){
     if(events.find(item=>item.id===id)?.transfer?.peerId&&!(workspace.transferDecisions?.links??[]).some(link=>link.from===id||link.to===id))
       throw Error('One of these entries is already matched to another transfer.');
-    clearTransferDecision(workspace,id);
   }
+  for(const id of [eventId,peerId])clearTransferDecision(workspace,id);
   const decisions=workspace.transferDecisions??={};
   decisions.links=[...decisions.links??[],amount.isNegative()?{from:eventId,to:peerId}:{from:peerId,to:eventId}];
 }
 
 function saveTransferTarget(workspace:VaultWorkspace,events:Event[],eventId:string,account:string){
   const event=events.find(item=>item.id===eventId);
-  if(!event||movementOf(event).isZero())throw Error('Choose a transfer entry.');
+  if(!event||!transferEntry(event)||event.transfer?.peerId)throw Error('Choose an unmatched transfer entry.');
   if(event.account===account)throw Error('Choose a different account for the other side.');
   clearTransferDecision(workspace,eventId);
   const decisions=workspace.transferDecisions??={};
@@ -413,6 +418,8 @@ export function workspaceActions(vault: Pick<ClientVault,'read'|'update'>) {
         const event = state(workspace,year).events.find(item=>item.id===eventId&&item.rawKind.startsWith('bank-'));
         const signed = event?.legs[0]?.quantity;
         if (!signed || kind==='EXPENSE' && !signed.startsWith('-') || ['INCOME','REFUND'].includes(kind) && signed.startsWith('-')) throw Error('Choose a transaction type that matches the amount sign.');
+        if(kind!=='INTERNAL')clearTransferDecision(workspace,eventId);
+        else if(workspace.transferDecisions?.dismissed)workspace.transferDecisions.dismissed=workspace.transferDecisions.dismissed.filter(id=>id!==eventId);
         const old = workspace.reviews.find(item=>item.eventId===eventId);
         replaceRecord(workspace.reviews,item=>item.eventId===eventId,{...old,eventId,kind,note:old?.note??'Bank transaction classification',updatedAt:new Date().toISOString()});
       } else if (path === 'settings') {
